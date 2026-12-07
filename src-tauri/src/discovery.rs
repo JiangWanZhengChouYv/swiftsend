@@ -1,0 +1,189 @@
+//! UDP 广播发现：设备广播自己，同网段设备主动应答。
+//! 不逐 IP 扫描，不受固定网段限制——有啥设备扫啥设备。
+
+use crate::config::{group_ports, PORT_RANGES};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAGIC: &str = "SWIFTSEND1";
+const MSG_HELLO: u8 = 1;
+const MSG_HERE: u8 = 2;
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Peer {
+    pub id: String,
+    pub nick: String,
+    pub ip: String,
+    pub port: u16,
+    pub seen: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Packet {
+    pub m: String,
+    pub k: u8,
+    pub id: String,
+    pub nick: String,
+    pub port: u16,
+}
+
+/// 检查某端口是否被占用（尝试独占绑定）。
+pub fn port_free(port: u16) -> bool {
+    UdpSocket::bind(("0.0.0.0", port)).is_ok()
+}
+
+/// 端口段自动配：选第一组 8 个端口全空闲的；都不空则选占用最少的；全满返回 None。
+pub fn auto_pick_group() -> Option<(usize, Vec<u16>)> {
+    let mut best: Option<(usize, usize, Vec<u16>)> = None;
+    for (idx, _) in PORT_RANGES.iter().enumerate() {
+        let ports = group_ports(idx + 1)?;
+        let free = ports.iter().filter(|&&p| port_free(p)).count();
+        if free == ports.len() {
+            return Some((idx + 1, ports)); // 全空闲，直接选
+        }
+        if best.as_ref().map_or(true, |(_, bf, _)| free > *bf) {
+            best = Some((idx + 1, free, ports));
+        }
+    }
+    best.filter(|(_, free, _)| *free > 0).map(|(g, _, p)| (g, p))
+}
+
+/// 手动指定组，检查组内可用端口；全占用返回 None。
+pub fn manual_group(group: usize) -> Option<Vec<u16>> {
+    let ports = group_ports(group)?;
+    let usable: Vec<u16> = ports.into_iter().filter(|&p| port_free(p)).collect();
+    if usable.is_empty() { None } else { Some(usable) }
+}
+
+/// 发现服务状态，供前端轮询。
+#[derive(Debug, Default)]
+pub struct DiscoveryState {
+    pub peers: HashMap<String, Peer>,
+}
+
+/// 启动发现服务：广播 HELLO + 监听 HERE/HELLO。
+/// 返回 (共享状态, 关闭句柄)。
+pub fn start(
+    id: String,
+    nick: String,
+    _group: usize,
+    port: u16,
+    interval_ms: u64,
+) -> std::io::Result<(Arc<Mutex<DiscoveryState>>, Arc<Mutex<bool>>)> {
+    let sock = UdpSocket::bind(("0.0.0.0", port))?;
+    sock.set_broadcast(true)?;
+    sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+
+    let state = Arc::new(Mutex::new(DiscoveryState::default()));
+    let stop = Arc::new(Mutex::new(false));
+
+    // 广播线程：每 1.5s 向所有网卡的广播地址发 HELLO。
+    {
+        let sock = sock.try_clone()?;
+        let stop = Arc::clone(&stop);
+        let hello = Packet {
+            m: MAGIC.to_string(),
+            k: MSG_HELLO,
+            id: id.clone(),
+            nick: nick.clone(),
+            port,
+        };
+        let bytes = serde_json::to_vec(&hello).unwrap();
+        std::thread::spawn(move || {
+            // 目标端口：10 组首端口 + 自己的端口，覆盖同机多实例与不同组的情况
+            let mut targets: Vec<u16> = crate::config::PORT_RANGES.iter().map(|&(lo, _)| lo).collect();
+            if !targets.contains(&port) { targets.push(port); }
+            while !*stop.lock().unwrap() {
+                for p in &targets {
+                    let _ = sock.send_to(&bytes, ("255.255.255.255", *p));
+                }
+                // 定向广播地址，覆盖多网卡与跨网段
+                for b in ["192.168.0.255", "192.168.1.255", "192.168.6.255", "192.168.8.255", "192.168.9.255"] {
+                    let _ = sock.send_to(&bytes, (b, port));
+                }
+                std::thread::sleep(Duration::from_millis(interval_ms));
+            }
+        });
+    }
+
+    // 清理线程：移除 8 秒未见的设备。
+    {
+        let state = Arc::clone(&state);
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !*stop.lock().unwrap() {
+                std::thread::sleep(Duration::from_secs(2));
+                let mut s = state.lock().unwrap();
+                let t = now_ms();
+                s.peers.retain(|_, p| t - p.seen < 8000);
+            }
+        });
+    }
+
+    // 接收线程。
+    {
+        let state = Arc::clone(&state);
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut last_hello = Instant::now();
+            while !*stop.lock().unwrap() {
+                let mut buf = vec![0u8; 2048];
+                let (len, addr) = match sock.recv_from(&mut buf) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                buf.truncate(len);
+                let pkt: Packet = match serde_json::from_slice(&buf) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                if pkt.m != MAGIC || pkt.id == id {
+                    continue;
+                }
+                let ip = match addr.ip() {
+                    IpAddr::V4(v) => v,
+                    IpAddr::V6(_) => continue,
+                };
+                if ip == Ipv4Addr::UNSPECIFIED || ip == Ipv4Addr::LOCALHOST {
+                    continue;
+                }
+                {
+                    let mut s = state.lock().unwrap();
+                    s.peers.insert(pkt.id.clone(), Peer {
+                        id: pkt.id.clone(),
+                        nick: pkt.nick.clone(),
+                        ip: ip.to_string(),
+                        port: pkt.port,
+                        seen: now_ms(),
+                    });
+                }
+                // 收到 HELLO 就回一个 HERE（避免互相刷屏：限频 500ms）
+                if pkt.k == MSG_HELLO && last_hello.elapsed() > Duration::from_millis(500) {
+                    last_hello = Instant::now();
+                    let here = Packet {
+                        m: MAGIC.to_string(),
+                        k: MSG_HERE,
+                        id: id.clone(),
+                        nick: nick.clone(),
+                        port,
+                    };
+                    if let Ok(b) = serde_json::to_vec(&here) {
+                        let _ = sock.send_to(&b, SocketAddr::new(IpAddr::V4(ip), pkt.port));
+                    }
+                }
+            }
+        });
+    }
+
+    Ok((state, stop))
+}

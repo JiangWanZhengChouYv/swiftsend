@@ -1,0 +1,233 @@
+mod config;
+mod discovery;
+mod settings;
+mod transfer;
+
+use discovery::{DiscoveryState, Peer};
+use serde::Serialize;
+use std::sync::{Arc, Mutex, OnceLock};
+
+static DISCOVERY: OnceLock<Arc<Mutex<DiscoveryState>>> = OnceLock::new();
+static STOP: OnceLock<Arc<Mutex<bool>>> = OnceLock::new();
+static SELF: OnceLock<(String, String, usize, u16)> = OnceLock::new();
+
+#[derive(Debug, Serialize)]
+pub struct GroupInfo {
+    pub index: usize,
+    pub ports: Vec<u16>,
+    pub free: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Bootstrap {
+    pub device_id: String,
+    pub nick: String,
+    pub peers: Vec<settings::PeerRecord>,
+    pub save_dir: String,
+}
+
+#[tauri::command]
+fn list_groups() -> Vec<GroupInfo> {
+    config::PORT_RANGES.iter().enumerate().map(|(i, _)| {
+        let ports = config::group_ports(i + 1).unwrap_or_default();
+        let free = ports.iter().filter(|&&p| discovery::port_free(p)).count();
+        GroupInfo { index: i + 1, ports, free }
+    }).collect()
+}
+
+#[tauri::command]
+async fn pick_group(prefer: Option<usize>) -> Result<GroupInfo, String> {
+    tokio::task::spawn_blocking(move || {
+        let (g, ports) = match prefer {
+            Some(n) => {
+                let usable = discovery::manual_group(n)
+                    .ok_or_else(|| format!("第 {} 组端口全部被占用，请换一组", n))?;
+                (n, usable)
+            }
+            None => discovery::auto_pick_group()
+                .ok_or_else(|| "10 组端口段全部被占用，无法自动配置".to_string())?,
+        };
+        let free = ports.iter().filter(|&&p| discovery::port_free(p)).count();
+        Ok(GroupInfo { index: g, ports, free })
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn bootstrap() -> Bootstrap {
+    let s = settings::load();
+    Bootstrap {
+        device_id: s.device_id.clone(),
+        nick: s.nick.clone(),
+        peers: s.peers.clone(),
+        save_dir: s.save_dir.clone(),
+    }
+}
+
+#[tauri::command]
+fn get_settings() -> settings::Settings { settings::load() }
+
+#[tauri::command]
+fn save_settings(s: settings::Settings) -> Result<(), String> { settings::save(&s) }
+
+#[tauri::command]
+fn set_nick(nick: String) -> Result<(), String> {
+    let mut s = settings::load();
+    s.nick = nick;
+    settings::save(&s)
+}
+
+#[tauri::command]
+fn remove_peer(peer_id: String) -> Result<(), String> {
+    let mut s = settings::load();
+    settings::remove_peer(&mut s, &peer_id);
+    settings::save(&s)
+}
+
+#[tauri::command]
+fn trust_peer(peer_id: String, nick: String, ip: String, port: u16, trusted: bool) -> Result<(), String> {
+    let mut s = settings::load();
+    settings::upsert_peer(&mut s, settings::PeerRecord {
+        id: peer_id, nick, ip, port, trusted, last_seen: settings::now_ms(),
+    });
+    settings::save(&s)
+}
+
+#[tauri::command]
+async fn start_discovery(id: String, nick: String, group: usize, port: u16, interval_ms: Option<u64>) -> Result<(), String> {
+    if let Some(stop) = STOP.get() {
+        *stop.lock().map_err(|e| e.to_string())? = true;
+    }
+    let (state, stop) = discovery::start(id.clone(), nick.clone(), group, port, interval_ms.unwrap_or(1500))
+        .map_err(|e| format!("启动发现失败：{}", e))?;
+    let _ = DISCOVERY.set(state);
+    let _ = STOP.set(stop);
+    let _ = SELF.set((id, nick, group, port));
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_discovery() -> Result<(), String> {
+    if let Some(stop) = STOP.get() {
+        *stop.lock().map_err(|e| e.to_string())? = true;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn peers() -> Vec<Peer> {
+    let mut out = Vec::new();
+    if let Some(s) = DISCOVERY.get() {
+        if let Ok(state) = s.lock() {
+            out = state.peers.values().cloned().collect();
+        }
+    }
+    out.sort_by(|a, b| b.seen.cmp(&a.seen));
+    out
+}
+
+#[tauri::command]
+fn myself() -> Option<(String, String, usize, u16)> { SELF.get().cloned() }
+
+#[tauri::command]
+fn local_ip() -> String {
+    use std::net::UdpSocket;
+    if let Ok(s) = UdpSocket::bind("0.0.0.0:0") {
+        if s.connect("8.8.8.8:80").is_ok() {
+            if let Ok(a) = s.local_addr() {
+                if let std::net::IpAddr::V4(v) = a.ip() { return v.to_string(); }
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+#[tauri::command]
+fn download_dir() -> String {
+    std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME"))
+        .map(|h| format!("{}/Downloads", h))
+        .unwrap_or_else(|_| "downloads".to_string())
+}
+
+#[tauri::command]
+fn start_receive(port: u16, save_dir: String, nick: String, device_id: String) -> Result<String, String> {
+    transfer::start_receiver(port, save_dir, nick, device_id)
+}
+
+#[tauri::command]
+fn send_files(peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String,
+              paths: Vec<String>, text: Option<String>) -> Result<(), String> {
+    transfer::send(peer_ip, peer_port, peer_id, peer_nick, paths, text)
+}
+
+#[tauri::command]
+fn respond_request(key: String, accept: bool, remember: bool) -> Result<(), String> {
+    transfer::decide(key, accept, remember)
+}
+
+#[derive(Serialize)]
+struct Feed {
+    items: Vec<transfer::Item>,
+    pending: Vec<transfer::Pending>,
+    inbox: Vec<transfer::ChatMsg>,
+}
+
+#[tauri::command]
+fn feed() -> Feed {
+    let s = transfer::state();
+    let g = match s.lock() {
+        Ok(v) => v,
+        Err(_) => return Feed { items: Vec::new(), pending: Vec::new(), inbox: Vec::new() },
+    };
+    Feed { items: g.items.clone(), pending: g.pending.clone(), inbox: g.inbox.clone() }
+}
+
+#[tauri::command]
+fn take_inbox() -> Vec<transfer::ChatMsg> {
+    let s = transfer::state();
+    let mut g = match s.lock() { Ok(v) => v, Err(_) => return Vec::new() };
+    let out = g.inbox.clone();
+    g.inbox.clear();
+    out
+}
+
+#[tauri::command]
+fn chat_history(peer_id: String) -> Vec<serde_json::Value> {
+    settings::load_chat(&peer_id)
+}
+
+#[tauri::command]
+fn clear_items() -> Result<(), String> {
+    let s = transfer::state();
+    let mut g = s.lock().map_err(|e| e.to_string())?;
+    g.items.clear();
+    Ok(())
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            list_groups,
+            pick_group,
+            bootstrap,
+            get_settings,
+            save_settings,
+            set_nick,
+            remove_peer,
+            trust_peer,
+            start_discovery,
+            stop_discovery,
+            peers,
+            myself,
+            local_ip,
+            download_dir,
+            start_receive,
+            send_files,
+            respond_request,
+            feed,
+            take_inbox,
+            chat_history,
+            clear_items,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

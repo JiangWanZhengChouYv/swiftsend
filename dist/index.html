@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SWIFTSEND</title>
+<style>
+:root{
+  --bg:#f5f5f4; --panel:#fff; --ink:#1c1917; --sub:#78716c; --line:#e7e5e4;
+  --dark:#292524; --ok:#15803d; --warn:#a16207; --err:#b91c1c;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--ink);
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  overflow:hidden;
+}
+.app{display:flex;height:100vh}
+
+.side{width:224px;flex:none;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.brand{display:flex;align-items:center;gap:9px;padding:18px 16px 14px;font-size:13px;font-weight:700;letter-spacing:1.6px}
+.brand .mark{width:24px;height:24px;border-radius:5px;background:var(--dark);color:#fafaf9;display:grid;place-items:center;font-size:11px;font-weight:700;letter-spacing:0}
+.sideLabel{padding:6px 16px 8px;font-size:10.5px;color:var(--sub);letter-spacing:.6px;text-transform:uppercase}
+.sideList{flex:1;overflow-y:auto;padding:0 8px}
+.peerItem{display:flex;align-items:center;gap:9px;padding:8px 9px;border-radius:5px;cursor:pointer;margin-bottom:2px}
+.peerItem:hover{background:#f5f5f4}
+.peerItem.active{background:#f0efed}
+.peerItem .dot{width:6px;height:6px;border-radius:50%;background:#d6d3d1;flex:none}
+.peerItem .dot.on{background:#16a34a}
+.peerItem .nm{flex:1;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sideEmpty{padding:12px 16px;font-size:12px;color:var(--sub);line-height:1.7}
+.sideFoot{padding:10px;border-top:1px solid var(--line)}
+.iconBtn{width:100%;display:flex;align-items:center;gap:8px;padding:7px 9px;border:0;background:transparent;color:#57534e;font:inherit;font-size:12.5px;border-radius:5px;cursor:pointer;text-align:left}
+.iconBtn:hover{background:#f5f5f4}
+
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.home{padding:34px 38px;overflow-y:auto;flex:1}
+.home h1{margin:0 0 6px;font-size:20px;font-weight:600;letter-spacing:-.2px}
+.home .lede{margin:0 0 28px;color:var(--sub);font-size:13px;max-width:560px}
+.secTitle{font-size:11px;color:var(--sub);letter-spacing:.6px;text-transform:uppercase;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+.secTitle .count{color:#a8a29e;letter-spacing:0}
+.devGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:10px}
+.devCard{border:1px solid var(--line);border-radius:6px;background:#fff;padding:13px 14px;cursor:pointer;transition:border-color .12s}
+.devCard:hover{border-color:#a8a29e}
+.devCard .row1{display:flex;align-items:center;gap:8px;margin-bottom:5px}
+.devCard .dot{width:6px;height:6px;border-radius:50%;background:#16a34a;flex:none}
+.devCard .nm{font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.devCard .meta{font-size:11px;color:var(--sub);font-family:ui-monospace,Menlo,monospace}
+.devCard .hint{font-size:11px;color:#a8a29e;margin-top:7px}
+.empty{border:1px dashed #d6d3d1;border-radius:6px;padding:26px;text-align:center;color:var(--sub);font-size:12.5px}
+
+.chatView{display:flex;flex-direction:column;height:100%;min-height:0}
+.chatHead{display:flex;align-items:center;gap:10px;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--panel);flex:none}
+.chatHead .nm{font-size:14px;font-weight:600}
+.chatHead .st{font-size:11px;color:var(--sub);display:flex;align-items:center;gap:5px}
+.chatHead .st .dot{width:5px;height:5px;border-radius:50%;background:#a8a29e}
+.chatHead .st.on .dot{background:#16a34a}
+.chatHead .spacer{flex:1}
+.msgs{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:10px}
+.msgRow{display:flex}
+.msgRow.out{justify-content:flex-end}
+.bub{max-width:min(70%,520px);padding:8px 12px;border-radius:6px;font-size:13px;word-break:break-word;white-space:pre-wrap}
+.bub.in{background:#fff;border:1px solid var(--line)}
+.bub.out{background:var(--dark);color:#fafaf9}
+.bub .ts{display:block;font-size:10px;opacity:.55;margin-top:4px}
+.fileCard{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:6px;min-width:230px}
+.fileCard.in{background:#fff;border:1px solid var(--line)}
+.fileCard.out{background:var(--dark);color:#fafaf9}
+.fileCard .ic{width:28px;height:28px;border-radius:4px;flex:none;display:grid;place-items:center;font-size:10px;font-weight:700}
+.fileCard.in .ic{background:#f5f5f4;color:#57534e}
+.fileCard.out .ic{background:rgba(255,255,255,.12);color:#fafaf9}
+.fileCard .body{flex:1;min-width:0}
+.fileCard .fnm{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fileCard .fmeta{font-size:10.5px;opacity:.6;margin-top:2px}
+.bar{height:3px;background:rgba(0,0,0,.1);border-radius:2px;overflow:hidden;margin-top:6px}
+.fileCard.out .bar{background:rgba(255,255,255,.15)}
+.bar>i{display:block;height:100%;background:#57534e;width:0;transition:width .15s}
+.fileCard.out .bar>i{background:#fafaf9}
+.composer{flex:none;border-top:1px solid var(--line);background:var(--panel);padding:12px 16px}
+.composer .tools{display:flex;gap:6px;margin-bottom:8px}
+.toolBtn{border:1px solid var(--line);background:#fff;color:#57534e;border-radius:4px;padding:5px 10px;font:inherit;font-size:12px;cursor:pointer}
+.toolBtn:hover{background:#fafaf9;border-color:#a8a29e}
+.inputRow{display:flex;gap:8px;align-items:flex-end}
+.inputRow textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:4px;padding:9px 11px;font:inherit;font-size:13px;height:40px;max-height:120px;outline:none;background:#fff;color:var(--ink)}
+.inputRow textarea:focus{border-color:#a8a29e}
+.btn{border:1px solid var(--dark);background:var(--dark);color:#fff;border-radius:4px;padding:9px 15px;font:inherit;font-size:12.5px;cursor:pointer}
+.btn:hover{background:#1c1917}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.ghost{background:#fff;color:#44403c;border-color:var(--line)}
+.btn.ghost:hover{background:#fafaf9}
+.btn.sm{padding:5px 10px;font-size:12px}
+
+.overlay{position:fixed;inset:0;background:rgba(28,25,23,.45);display:grid;place-items:center;z-index:60;padding:20px}
+.sheet{background:#fff;border:1px solid var(--line);border-radius:7px;width:100%;max-width:430px;box-shadow:0 12px 40px rgba(0,0,0,.16);overflow:hidden}
+.sheet .hd{padding:15px 18px;border-bottom:1px solid var(--line);font-size:13.5px;font-weight:600}
+.sheet .bd{padding:18px}
+.sheet .ft{padding:12px 18px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end;background:#fafaf9}
+.field{margin-bottom:15px}
+.field:last-child{margin-bottom:0}
+.field label{display:block;font-size:11.5px;color:var(--sub);margin-bottom:5px}
+.field input,.field select{width:100%;border:1px solid var(--line);border-radius:4px;padding:8px 10px;font:inherit;font-size:13px;background:#fff;color:var(--ink);outline:none}
+.field input:focus,.field select:focus{border-color:#a8a29e}
+.field .hint{font-size:11px;color:var(--sub);margin-top:5px}
+.reqLine{font-size:12.5px;color:#57534e;line-height:1.8}
+.reqLine b{color:var(--ink)}
+
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(8px);background:var(--dark);color:#fff;padding:9px 15px;border-radius:4px;font-size:12.5px;opacity:0;pointer-events:none;transition:.18s;z-index:99;max-width:80vw}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+#toast.err{background:#991b1b}
+
+#ctxMenu{position:fixed;background:#fff;border:1px solid var(--line);border-radius:5px;box-shadow:0 6px 22px rgba(0,0,0,.14);padding:4px;z-index:80;min-width:132px}
+#ctxMenu button{display:block;width:100%;text-align:left;border:0;background:transparent;padding:6px 10px;font:inherit;font-size:12.5px;border-radius:3px;cursor:pointer;color:#44403c}
+#ctxMenu button:hover{background:#f5f5f4}
+#ctxMenu button.danger{color:var(--err)}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-thumb{background:#d6d3d1;border-radius:5px;border:2px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-thumb:hover{background:#a8a29e;background-clip:content-box}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="mark">SS</span>SWIFTSEND</div>
+    <div class="sideLabel">已配对设备</div>
+    <div class="sideList" id="sideList"></div>
+    <div class="sideFoot">
+      <button class="iconBtn" id="btnSettings">设置</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <section class="home" id="homeView">
+      <h1 id="homeTitle">局域网快传</h1>
+      <p class="lede">同一网络内的设备会自动出现。点击设备即可开始会话。</p>
+      <div class="secTitle">发现到的设备 <span class="count" id="devCount"></span></div>
+      <div class="devGrid" id="devGrid"></div>
+    </section>
+
+    <section class="chatView" id="chatView" hidden>
+      <div class="chatHead">
+        <div>
+          <div class="nm" id="chatName">—</div>
+          <div class="st" id="chatState"><span class="dot"></span><span id="chatStateText">离线</span></div>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn ghost sm" id="btnBack">返回</button>
+      </div>
+      <div class="msgs" id="msgs"></div>
+      <div class="composer">
+        <div class="tools">
+          <button class="toolBtn" id="btnPickFiles">选择文件</button>
+          <span class="toolBtn" id="pickedInfo" style="border-style:dashed;cursor:default" hidden></span>
+        </div>
+        <div class="inputRow">
+          <textarea id="msgInput" placeholder="输入消息，Enter 发送"></textarea>
+          <button class="btn" id="btnSend">发送</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="overlay" id="settingsModal" hidden>
+  <div class="sheet">
+    <div class="hd">设置</div>
+    <div class="bd">
+      <div class="field"><label>本机名称</label><input id="setNick" type="text" maxlength="16" placeholder="例如 Mac-4821"></div>
+      <div class="field"><label>端口段</label>
+        <select id="setGroup">
+          <option value="0">自动配置</option>
+          <option value="1">第 1 组 · 51660</option><option value="2">第 2 组 · 51880</option>
+          <option value="3">第 3 组 · 51990</option><option value="4">第 4 组 · 52660</option>
+          <option value="5">第 5 组 · 52880</option><option value="6">第 6 组 · 52990</option>
+          <option value="7">第 7 组 · 53660</option><option value="8">第 8 组 · 53880</option>
+          <option value="9">第 9 组 · 54660</option><option value="10">第 10 组 · 54880</option>
+        </select>
+        <div class="hint" id="groupHint"></div>
+      </div>
+      <div class="field"><label>接收文件保存到</label><input id="setDir" type="text" placeholder="留空使用下载目录"></div>
+      <div class="field"><label>广播间隔（毫秒）</label><input id="setInterval" type="text" placeholder="1500">
+        <div class="hint">越小发现越快，网络开销越大</div>
+      </div>
+    </div>
+    <div class="ft">
+      <button class="btn ghost" id="cancelSettings">取消</button>
+      <button class="btn" id="saveSettings">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="reqModal" hidden>
+  <div class="sheet">
+    <div class="hd" id="reqTitle">收到新的发送请求</div>
+    <div class="bd" id="reqBody"></div>
+    <div class="ft">
+      <button class="btn ghost" id="reqReject">拒绝</button>
+      <button class="btn ghost" id="reqOnce">仅本次</button>
+      <button class="btn" id="reqAlways">总是允许</button>
+    </div>
+  </div>
+</div>
+
+<div id="ctxMenu" hidden></div>
+<div id="toast"></div>
+<input type="file" id="fileInput" multiple hidden>
+
+<script>
+(function(){
+'use strict';
+const $=id=>document.getElementById(id);
+const inv=(cmd,args)=>{const api=window.__TAURI_INTERNALS__||window.__TAURI__;return api.invoke(cmd,args||{});};
+
+const S={
+  deviceId:'', nick:'', group:0, port:0, saveDir:'',
+  peers:[], online:[], activePeer:null, msgs:[], picked:[],
+  reqQueue:[], curReq:null, transferIndex:{}
+};
+
+const fmtSize=n=>{
+  if(n<1024)return n+' B';
+  if(n<1048576)return (n/1024).toFixed(1)+' KB';
+  if(n<1073741824)return (n/1048576).toFixed(1)+' MB';
+  return (n/1073741824).toFixed(2)+' GB';
+};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hhmm=ts=>{const d=new Date(ts);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');};
+
+let toastTimer;
+function toast(msg,isErr){
+  const t=$('toast');t.textContent=msg;t.className='show'+(isErr?' err':'');
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.className='';},2400);
+}
+
+function onlineOf(peerId){ return S.online.find(p=>p.id===peerId)||null; }
+
+function renderSide(){
+  const box=$('sideList');
+  const list=[...S.peers].sort((a,b)=>(b.last_seen||0)-(a.last_seen||0));
+  if(!list.length){
+    box.innerHTML='<div class="sideEmpty">还没有配对设备。<br>在右侧点击发现到的设备开始会话。</div>';
+    return;
+  }
+  box.innerHTML='';
+  list.forEach(p=>{
+    const on=onlineOf(p.id);
+    const el=document.createElement('div');
+    el.className='peerItem'+(S.activePeer&&S.activePeer.id===p.id?' active':'');
+    el.innerHTML='<span class="dot'+(on?' on':'')+'"></span><span class="nm">'+esc(p.nick||'未命名')+'</span>';
+    el.onclick=()=>openChat(p);
+    el.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();showCtx(e.clientX,e.clientY,p);};
+    box.appendChild(el);
+  });
+}
+
+function renderHome(){
+  const paired=new Set(S.peers.map(p=>p.id));
+  const list=S.online.filter(p=>!paired.has(p.id));
+  $('devCount').textContent=list.length?'· '+list.length:'';
+  const box=$('devGrid');
+  if(!list.length){
+    box.innerHTML='<div class="empty">暂无新设备。确保对方也打开了 SWIFTSEND 并处于同一网络。</div>';
+    return;
+  }
+  box.innerHTML='';
+  list.forEach(p=>{
+    const el=document.createElement('div');
+    el.className='devCard';
+    el.innerHTML='<div class="row1"><span class="dot"></span><span class="nm">'+esc(p.nick||'未命名设备')+'</span></div>'+
+      '<div class="meta">'+esc(p.ip)+':'+p.port+'</div><div class="hint">点击开始会话</div>';
+    el.onclick=()=>openChat({id:p.id,nick:p.nick||'未命名设备',ip:p.ip,port:p.port,trusted:false,last_seen:Date.now()});
+    box.appendChild(el);
+  });
+}
+
+async function openChat(peer){
+  S.activePeer=peer; S.picked=[]; $('pickedInfo').hidden=true;
+  $('homeView').hidden=true; $('chatView').hidden=false;
+  $('chatName').textContent=peer.nick||'未命名设备';
+  const on=onlineOf(peer.id);
+  $('chatState').className='st'+(on?' on':'');
+  $('chatStateText').textContent=on?'在线':'离线';
+  renderSide();
+  try{ S.msgs=await inv('chat_history',{peerId:peer.id}); }catch(e){ S.msgs=[]; }
+  renderMsgs();
+  $('msgInput').focus();
+}
+
+function backHome(){
+  S.activePeer=null;
+  $('chatView').hidden=true; $('homeView').hidden=false;
+  renderSide(); renderHome();
+}
+
+function renderMsgs(){
+  const box=$('msgs');
+  if(!S.msgs.length){
+    box.innerHTML='<div class="empty" style="margin:auto">还没有消息。发送文件或文字开始会话。</div>';
+    return;
+  }
+  const atBottom=box.scrollHeight-box.scrollTop-box.clientHeight<60;
+  box.innerHTML='';
+  S.msgs.forEach(m=>box.appendChild(buildMsg(m)));
+  if(atBottom) box.scrollTop=box.scrollHeight;
+}
+
+function buildMsg(m){
+  const row=document.createElement('div');
+  row.className='msgRow '+(m.dir==='out'?'out':'in');
+  const isFile=(m.type==='file')||(m.name&&!m.text);
+  if(isFile){
+    const it=S.transferIndex[m.id]||null;
+    const pct=it&&it.size?Math.round(it.sent/it.size*100):100;
+    const card=document.createElement('div');
+    card.className='fileCard '+(m.dir==='out'?'out':'in');
+    const ext=String(m.name||'file').split('.').pop().slice(0,4).toUpperCase();
+    card.innerHTML='<div class="ic">'+esc(ext)+'</div><div class="body">'+
+      '<div class="fnm">'+esc(m.name||'文件')+'</div>'+
+      '<div class="fmeta">'+fmtSize(m.size||0)+' · '+(it&&!it.done?pct+'%':'已完成')+'</div>'+
+      '<div class="bar"><i style="width:'+pct+'%"></i></div></div>';
+    row.appendChild(card);
+  }else{
+    const b=document.createElement('div');
+    b.className='bub '+(m.dir==='out'?'out':'in');
+    b.innerHTML=esc(m.text||'')+'<span class="ts">'+hhmm(m.ts||Date.now())+'</span>';
+    row.appendChild(b);
+  }
+  return row;
+}
+
+async function doSend(){
+  if(!S.activePeer) return;
+  const text=$('msgInput').value.trim();
+  const files=S.picked.slice();
+  if(!text&&!files.length) return;
+  const target=onlineOf(S.activePeer.id);
+  if(!target){ toast('设备不在线，无法发送',true); return; }
+
+  $('msgInput').value=''; $('msgInput').style.height='40px';
+  S.picked=[]; $('pickedInfo').hidden=true;
+
+  try{
+    await inv('send_files',{
+      peerIp:target.ip, peerPort:target.port,
+      peerId:S.activePeer.id, peerNick:S.activePeer.nick||'',
+      paths:files, text:text||null
+    });
+    if(!S.peers.some(p=>p.id===S.activePeer.id)){
+      await inv('trust_peer',{
+        peerId:S.activePeer.id, nick:S.activePeer.nick||'未命名',
+        ip:target.ip, port:target.port, trusted:false
+      });
+      S.peers.push({id:S.activePeer.id,nick:S.activePeer.nick||'未命名',ip:target.ip,port:target.port,trusted:false,last_seen:Date.now()});
+      renderSide(); renderHome();
+    }
+    setTimeout(syncHistory,350);
+  }catch(e){
+    toast(String(e).replace(/^Error:\s*/,''),true);
+  }
+}
+
+function showNextRequest(){
+  if(!$('reqModal').hidden) return;
+  if(S.curReq) return;
+  const p=S.reqQueue.shift();
+  if(!p) return;
+  S.curReq=p;
+  $('reqTitle').textContent='来自 '+(p.peer_nick||'设备')+' 的请求';
+  const lines=[];
+  if(p.is_msg){ lines.push('<div class="reqLine">消息：<b>'+esc(p.preview||'')+'</b></div>'); }
+  else{
+    lines.push('<div class="reqLine">文件 <b>'+p.files.length+'</b> 个：</div>');
+    p.files.slice(0,6).forEach(f=>lines.push('<div class="reqLine">· '+esc(f)+'</div>'));
+    if(p.files.length>6) lines.push('<div class="reqLine">… 还有 '+(p.files.length-6)+' 个</div>');
+  }
+  $('reqBody').innerHTML=lines.join('');
+  $('reqModal').hidden=false;
+}
+
+async function answerReq(accept,remember){
+  const p=S.curReq;
+  $('reqModal').hidden=true; S.curReq=null;
+  if(p){
+    try{ await inv('respond_request',{key:p.key,accept:accept,remember:remember}); }catch(e){}
+    if(accept&&remember){
+      if(!S.peers.some(x=>x.id===p.peer_id)){
+        S.peers.push({id:p.peer_id,nick:p.peer_nick,ip:p.ip,port:0,trusted:true,last_seen:Date.now()});
+        renderSide();
+      }
+    }
+  }
+  setTimeout(showNextRequest,150);
+}
+
+async function pollPeers(){
+  try{
+    const ps=await inv('peers');
+    S.online=ps||[];
+    renderHome(); renderSide();
+    if(S.activePeer){
+      const on=onlineOf(S.activePeer.id);
+      $('chatState').className='st'+(on?' on':'');
+      $('chatStateText').textContent=on?'在线':'离线';
+    }
+  }catch(e){}
+}
+
+let busyFeed=false;
+async function refreshFeed(){
+  if(busyFeed) return; busyFeed=true;
+  try{
+    const f=await inv('feed');
+    S.transferIndex={};
+    (f.items||[]).forEach(it=>{ S.transferIndex[it.id]=it; });
+    (f.pending||[]).forEach(p=>{
+      if(!S.reqQueue.some(x=>x.key===p.key)&&(!S.curReq||S.curReq.key!==p.key)){
+        S.reqQueue.push(p);
+      }
+    });
+    showNextRequest();
+    if(S.activePeer) await syncHistory();
+  }catch(e){}
+  busyFeed=false;
+}
+
+async function syncHistory(){
+  if(!S.activePeer) return;
+  try{
+    const h=await inv('chat_history',{peerId:S.activePeer.id});
+    if(Array.isArray(h)&&h.length!==S.msgs.length){ S.msgs=h; renderMsgs(); }
+    else if(Array.isArray(h)){ renderMsgs(); }
+  }catch(e){}
+}
+
+function showCtx(x,y,peer){
+  const m=$('ctxMenu');
+  m.innerHTML='<button id="ctxDel" class="danger">删除设备</button>';
+  m.style.left=Math.min(x,innerWidth-150)+'px';
+  m.style.top=Math.min(y,innerHeight-60)+'px';
+  m.hidden=false;
+  $('ctxDel').onclick=async()=>{
+    m.hidden=true;
+    try{
+      await inv('remove_peer',{peerId:peer.id});
+      S.peers=S.peers.filter(p=>p.id!==peer.id);
+      if(S.activePeer&&S.activePeer.id===peer.id) backHome();
+      renderSide(); renderHome();
+      toast('已删除');
+    }catch(e){ toast('删除失败',true); }
+  };
+}
+document.addEventListener('click',()=>{ $('ctxMenu').hidden=true; });
+
+$('btnSettings').onclick=async()=>{
+  try{
+    const s=await inv('get_settings');
+    $('setNick').value=s.nick||S.nick;
+    $('setGroup').value=String(s.port_group||0);
+    $('setDir').value=s.save_dir||'';
+    $('setInterval').value=String(s.broadcast_ms||1500);
+    const gs=await inv('list_groups');
+    $('groupHint').textContent=(gs||[]).map(g=>g.index+':'+(g.free===8?'空闲':g.free+'/8')).join('  ');
+  }catch(e){}
+  $('settingsModal').hidden=false;
+};
+$('cancelSettings').onclick=()=>{ $('settingsModal').hidden=true; };
+$('saveSettings').onclick=async()=>{
+  try{
+    const s=await inv('get_settings');
+    s.nick=$('setNick').value.trim()||s.nick;
+    s.port_group=+$('setGroup').value;
+    s.save_dir=$('setDir').value.trim();
+    s.broadcast_ms=Math.max(300,Math.min(10000,+$('setInterval').value||1500));
+    await inv('save_settings',{s:s});
+    S.nick=s.nick;
+    $('settingsModal').hidden=true;
+    toast('设置已保存，重启应用生效');
+  }catch(e){ toast('保存失败',true); }
+};
+
+$('btnBack').onclick=backHome;
+$('btnSend').onclick=doSend;
+$('msgInput').addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); doSend(); }
+});
+$('msgInput').addEventListener('input',e=>{
+  const t=e.target; t.style.height='40px'; t.style.height=Math.min(120,t.scrollHeight)+'px';
+});
+$('btnPickFiles').onclick=()=>$('fileInput').click();
+$('fileInput').onchange=e=>{
+  S.picked=[...e.target.files].map(f=>f.path).filter(Boolean);
+  $('pickedInfo').hidden=!S.picked.length;
+  $('pickedInfo').textContent=S.picked.length?('已选 '+S.picked.length+' 个文件'):'';
+};
+
+$('reqReject').onclick=()=>answerReq(false,false);
+$('reqOnce').onclick=()=>answerReq(true,false);
+$('reqAlways').onclick=()=>answerReq(true,true);
+
+async function boot(){
+  $('sideList').innerHTML='<div class="sideEmpty">正在初始化…</div>';
+  $('devGrid').innerHTML='<div class="empty">正在初始化…</div>';
+
+  let b={device_id:'',nick:'',peers:[],save_dir:''};
+  try{ b=await inv('bootstrap'); }catch(e){}
+  S.deviceId=b.device_id; S.nick=b.nick; S.peers=b.peers||[]; S.saveDir=b.save_dir||'';
+  if(!S.nick){
+    S.nick='设备'+Math.floor(Math.random()*9000+1000);
+    try{ await inv('set_nick',{nick:S.nick}); }catch(e){}
+  }
+
+  let g=null;
+  try{ g=await inv('pick_group',{prefer:null}); }catch(e){}
+  if(!g){
+    $('devGrid').innerHTML='<div class="empty">端口段全部占用，请在设置中指定一组</div>';
+    renderSide(); return;
+  }
+  S.group=g.index; S.port=g.ports[0];
+
+  try{
+    await inv('start_discovery',{id:S.deviceId,nick:S.nick,group:g.index,port:S.port,intervalMs:1500});
+  }catch(e){}
+  let dir=S.saveDir;
+  if(!dir){ try{ dir=await inv('download_dir'); }catch(e){ dir='downloads'; } S.saveDir=dir; }
+  try{
+    await inv('start_receive',{port:S.port,saveDir:dir,nick:S.nick,deviceId:S.deviceId});
+  }catch(e){}
+
+  renderSide(); renderHome();
+  pollPeers(); refreshFeed();
+  setInterval(pollPeers,1500);
+  setInterval(refreshFeed,1200);
+  toast('已启动 · 端口段 '+g.index);
+}
+
+boot();
+})();
+</script>
+</body>
+</html>

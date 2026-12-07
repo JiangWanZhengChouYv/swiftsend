@@ -1,0 +1,118 @@
+//! 设置与持久化状态：永久设备 ID、已配对设备、聊天记录。
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerRecord {
+    pub id: String,
+    pub nick: String,
+    pub ip: String,
+    pub port: u16,
+    pub trusted: bool,
+    pub last_seen: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default)]
+    pub device_id: String,
+    pub nick: String,
+    pub port_group: usize,
+    pub save_dir: String,
+    pub broadcast_ms: u64,
+    #[serde(default)]
+    pub peers: Vec<PeerRecord>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            device_id: String::new(),
+            nick: String::new(),
+            port_group: 0,
+            save_dir: String::new(),
+            broadcast_ms: 1500,
+            peers: Vec::new(),
+        }
+    }
+}
+
+fn base_dir() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_else(|_| ".".to_string());
+    let name = match std::env::var("SWIFTSEND_INSTANCE").ok().filter(|s| !s.trim().is_empty()) {
+        Some(s) => format!(".swiftsend-{}", s.trim()),
+        None => ".swiftsend".to_string(),
+    };
+    PathBuf::from(base).join(name)
+}
+
+fn settings_path() -> PathBuf { base_dir().join("settings.json") }
+
+pub fn now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+fn gen_device_id() -> String {
+    use rand::Rng;
+    let a: u64 = rand::thread_rng().gen();
+    format!("dev-{:016x}", a)
+}
+
+pub fn load() -> Settings {
+    let p = settings_path();
+    let mut s: Settings = fs::read_to_string(&p)
+        .ok()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    if s.device_id.is_empty() {
+        s.device_id = gen_device_id();
+        let _ = save(&s);
+    }
+    s
+}
+
+pub fn save(s: &Settings) -> Result<(), String> {
+    let p = settings_path();
+    if let Some(dir) = p.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    fs::write(&p, serde_json::to_string_pretty(s).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
+pub fn upsert_peer(s: &mut Settings, peer: PeerRecord) {
+    if let Some(pos) = s.peers.iter().position(|p| p.id == peer.id) {
+        s.peers[pos] = peer;
+    } else {
+        s.peers.push(peer);
+    }
+}
+
+fn chat_path(peer_id: &str) -> PathBuf {
+    base_dir().join("chats").join(format!("{}.json", peer_id))
+}
+
+pub fn load_chat(peer_id: &str) -> Vec<serde_json::Value> {
+    fs::read_to_string(chat_path(peer_id))
+        .ok()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+pub fn append_chat(peer_id: &str, mut items: Vec<serde_json::Value>) -> Result<(), String> {
+    let mut all = load_chat(peer_id);
+    all.append(&mut items);
+    let p = chat_path(peer_id);
+    if let Some(dir) = p.parent() { fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    fs::write(&p, serde_json::to_string(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+pub fn remove_peer(s: &mut Settings, peer_id: &str) {
+    s.peers.retain(|p| p.id != peer_id);
+    let _ = fs::remove_file(chat_path(peer_id));
+}
