@@ -7,7 +7,7 @@
 <style>
 :root{
   --bg:#ededed; --side:#f7f7f7; --panel:#fff; --ink:#191919; --sub:#999;
-  --line:#e5e5e5; --green:#95ec69; --blue:#10aeff; --red:#fa5151; --sel:#e3e3e3;
+  --line:#e5e5e5; --green:#95ec69; --blue:#10aeff; --red:#fa5151; --sel:#dcdcdc;
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -32,6 +32,7 @@ body{
 .conv{display:flex;align-items:center;gap:10px;padding:11px 14px;cursor:pointer;position:relative}
 .conv:hover{background:#eee}
 .conv.active{background:var(--sel)}
+.conv.active::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:#07c160}
 .conv .ava{width:40px;height:40px;border-radius:5px;background:#b9b9b9;color:#fff;display:grid;place-items:center;font-size:15px;font-weight:600;flex:none;position:relative}
 .conv .ava .dot{position:absolute;right:-1px;bottom:-1px;width:9px;height:9px;border-radius:50%;background:#bbb;border:2px solid var(--side)}
 .conv .ava .dot.on{background:#07c160}
@@ -549,7 +550,7 @@ function renderDmRow(box,c){
 }
 
 async function openChat(peer){
-  S.activePeer=peer; S.picked=[]; S.unread[peer.id]=0;
+  S.activePeer=peer; S.activeGroup=null; S.picked=[]; S.unread[peer.id]=0;
   $('pickedInfo').hidden=true;
   $('blankView').hidden=true;
   $('chatView').hidden=false;
