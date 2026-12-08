@@ -479,6 +479,13 @@ async fn flush_outbox(peer_id: String, ip: String, port: u16) -> Result<usize, S
 fn outbox_count() -> usize { transfer::outbox_count() }
 
 #[tauri::command]
+fn files_size(paths: Vec<String>) -> u64 {
+    paths.iter()
+        .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+        .sum()
+}
+
+#[tauri::command]
 fn group_shares(group_id: String, peer_id: String) -> bool {
     groups::get(&group_id)
         .map(|g| g.members.iter().any(|m| m.id == peer_id))
@@ -605,6 +612,7 @@ pub fn run() {
             group_shares,
             flush_outbox,
             outbox_count,
+            files_size,
             domain_info,
             domain_transfer,
             notification_granted,

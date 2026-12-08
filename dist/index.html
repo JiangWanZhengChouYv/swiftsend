@@ -1191,8 +1191,18 @@ async function doSend(){
   const text=$('msgInput').value.trim();
   const files=S.picked.slice();
   if(!text&&!files.length) return;
+  // 大文件必须在线发送
+  if(files.length){
+    let total=0;
+    try{ total=await inv('files_size',{paths:files}); }catch(e){}
+    const online=!!onlineOf(S.activePeer.id);
+    if(total>10*1024*1024&&!online){
+      toast('文件超过 10MB，需要对方在线才能发送',true);
+      return;
+    }
+  }
   const on=onlineOf(S.activePeer.id);
-  if(!on){ toast('对方不在线',true); return; }
+  if(!on){ toast('对方不在线，消息将排队等待投递'); }
 
   $('msgInput').value=''; $('msgInput').style.height='38px';
   S.picked=[]; $('pickedInfo').hidden=true;
