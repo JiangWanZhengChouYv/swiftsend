@@ -460,6 +460,15 @@ async function pollPeers(){
   }catch(e){}
 }
 
+/* 重新读取已配对设备列表 */
+async function refreshPeers(){
+  try{
+    const b=await inv('bootstrap');
+    S.peers=(b&&b.peers)||[];
+    renderSide(); renderHome();
+  }catch(e){}
+}
+
 let busyFeed=false;
 async function refreshFeed(){
   if(busyFeed) return; busyFeed=true;
