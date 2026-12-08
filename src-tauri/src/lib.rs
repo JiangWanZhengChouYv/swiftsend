@@ -242,9 +242,9 @@ fn clear_items() -> Result<(), String> {
 async fn pick_files(app: tauri::AppHandle) -> Vec<String> {
     use tauri_plugin_dialog::DialogExt;
     tokio::task::spawn_blocking(move || {
+        // 不设扩展名过滤器：macOS 上 "*" 不是合法扩展名，会把所有文件置灰
         app.dialog()
             .file()
-            .add_filter("所有文件", &["*"])
             .blocking_pick_files()
             .map(|list| list.into_iter()
                 .filter_map(|f| f.into_path().ok())
