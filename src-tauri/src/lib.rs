@@ -161,6 +161,15 @@ fn start_receive(port: u16, save_dir: String, nick: String, device_id: String) -
 }
 
 #[tauri::command]
+async fn pair_request(peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String)
+    -> Result<serde_json::Value, String>
+{
+    tokio::task::spawn_blocking(move || transfer::pair_request(peer_ip, peer_port, peer_id, peer_nick))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn send_files(peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String,
               paths: Vec<String>, text: Option<String>) -> Result<(), String> {
     transfer::send(peer_ip, peer_port, peer_id, peer_nick, paths, text)
@@ -228,6 +237,7 @@ pub fn run() {
             local_ip,
             download_dir,
             start_receive,
+            pair_request,
             send_files,
             respond_request,
             feed,

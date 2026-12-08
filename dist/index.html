@@ -105,6 +105,11 @@ body{
 .field .hint{font-size:11px;color:var(--sub);margin-top:5px}
 .reqLine{font-size:12.5px;color:#57534e;line-height:1.8}
 .reqLine b{color:var(--ink)}
+.pairCode{
+  font:600 30px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+  letter-spacing:9px;color:var(--ink);padding:16px 0 14px;
+  background:#fafaf9;border:1px solid var(--line);border-radius:6px;
+}
 
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(8px);background:var(--dark);color:#fff;padding:9px 15px;border-radius:4px;font-size:12.5px;opacity:0;pointer-events:none;transition:.18s;z-index:99;max-width:80vw}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -190,6 +195,20 @@ body{
   </div>
 </div>
 
+<div class="overlay" id="pairModal" hidden>
+  <div class="sheet">
+    <div class="hd">请求配对</div>
+    <div class="bd" style="text-align:center">
+      <div style="font-size:13px;margin-bottom:14px">正在与 <b id="pairName">—</b> 配对</div>
+      <div class="pairCode" id="pairCode">······</div>
+      <div style="font-size:11.5px;color:#78716c;margin-top:12px" id="pairHint">请让对方确认配对码</div>
+    </div>
+    <div class="ft">
+      <button class="btn ghost" id="pairCancel" hidden>关闭</button>
+    </div>
+  </div>
+</div>
+
 <div class="overlay" id="reqModal" hidden>
   <div class="sheet">
     <div class="hd" id="reqTitle">收到新的发送请求</div>
@@ -269,10 +288,41 @@ function renderHome(){
     el.className='devCard';
     el.innerHTML='<div class="row1"><span class="dot"></span><span class="nm">'+esc(p.nick||'未命名设备')+'</span></div>'+
       '<div class="meta">'+esc(p.ip)+':'+p.port+'</div><div class="hint">点击开始会话</div>';
-    el.onclick=()=>openChat({id:p.id,nick:p.nick||'未命名设备',ip:p.ip,port:p.port,trusted:false,last_seen:Date.now()});
+    el.onclick=()=>startPair({id:p.id,nick:p.nick||'未命名设备',ip:p.ip,port:p.port});
     box.appendChild(el);
   });
 }
+
+/* ---------- 配对流程 ---------- */
+async function startPair(peer){
+  S.pairPeer=peer;
+  $('pairName').textContent=peer.nick;
+  $('pairCode').textContent='······';
+  $('pairHint').textContent='正在连接对方设备…';
+  $('pairCancel').hidden=true;
+  $('pairModal').hidden=false;
+  try{
+    const r=await inv('pair_request',{
+      peerIp:peer.ip, peerPort:peer.port, peerId:peer.id, peerNick:peer.nick
+    });
+    if(r&&r.code) $('pairCode').textContent=r.code;
+    if(r&&r.ok){
+      $('pairHint').textContent='配对成功';
+      await refreshPeers();
+      $('pairModal').hidden=true;
+      const rec=S.peers.find(p=>p.id===peer.id)||{...peer,trusted:true};
+      openChat(rec);
+      toast('已与 '+peer.nick+' 配对');
+    }else{
+      $('pairHint').textContent='对方拒绝或未确认';
+      $('pairCancel').hidden=false;
+    }
+  }catch(e){
+    $('pairHint').textContent=String(e).replace(/^Error:\s*/,'')||'配对失败';
+    $('pairCancel').hidden=false;
+  }
+}
+$('pairCancel').onclick=()=>{ $('pairModal').hidden=true; S.pairPeer=null; };
 
 async function openChat(peer){
   S.activePeer=peer; S.picked=[]; $('pickedInfo').hidden=true;
@@ -346,14 +396,6 @@ async function doSend(){
       peerId:S.activePeer.id, peerNick:S.activePeer.nick||'',
       paths:files, text:text||null
     });
-    if(!S.peers.some(p=>p.id===S.activePeer.id)){
-      await inv('trust_peer',{
-        peerId:S.activePeer.id, nick:S.activePeer.nick||'未命名',
-        ip:target.ip, port:target.port, trusted:false
-      });
-      S.peers.push({id:S.activePeer.id,nick:S.activePeer.nick||'未命名',ip:target.ip,port:target.port,trusted:false,last_seen:Date.now()});
-      renderSide(); renderHome();
-    }
     setTimeout(syncHistory,350);
   }catch(e){
     toast(String(e).replace(/^Error:\s*/,''),true);
@@ -366,15 +408,25 @@ function showNextRequest(){
   const p=S.reqQueue.shift();
   if(!p) return;
   S.curReq=p;
-  $('reqTitle').textContent='来自 '+(p.peer_nick||'设备')+' 的请求';
+  const isPair=p.kind==='pair';
+  $('reqTitle').textContent=isPair?'配对请求':'收到文件';
   const lines=[];
-  if(p.is_msg){ lines.push('<div class="reqLine">消息：<b>'+esc(p.preview||'')+'</b></div>'); }
-  else{
-    lines.push('<div class="reqLine">文件 <b>'+p.files.length+'</b> 个：</div>');
-    p.files.slice(0,6).forEach(f=>lines.push('<div class="reqLine">· '+esc(f)+'</div>'));
-    if(p.files.length>6) lines.push('<div class="reqLine">… 还有 '+(p.files.length-6)+' 个</div>');
+  lines.push('<div class="reqLine"><b>'+esc(p.peer_nick||'设备')+'</b> '+(isPair?'请求与你配对':'向你发送内容')+'</div>');
+  if(isPair){
+    lines.push('<div class="pairCode" style="margin:12px 0 10px">'+esc(p.code||'------')+'</div>');
+    lines.push('<div class="reqLine" style="font-size:11.5px;color:#78716c">确认对方屏幕显示相同配对码后再同意</div>');
+  }else{
+    if(p.files&&p.files.length){
+      lines.push('<div class="reqLine" style="margin-top:8px">文件 '+p.files.length+' 个：</div>');
+      p.files.slice(0,6).forEach(f=>lines.push('<div class="reqLine">· '+esc(f)+'</div>'));
+      if(p.files.length>6) lines.push('<div class="reqLine">… 还有 '+(p.files.length-6)+' 个</div>');
+    }else{
+      lines.push('<div class="reqLine" style="margin-top:8px">消息：'+esc(p.preview||'')+'</div>');
+    }
   }
   $('reqBody').innerHTML=lines.join('');
+  $('reqAlways').hidden=isPair;
+  $('reqOnce').textContent=isPair?'同意配对':'仅本次';
   $('reqModal').hidden=false;
 }
 
@@ -383,10 +435,12 @@ async function answerReq(accept,remember){
   $('reqModal').hidden=true; S.curReq=null;
   if(p){
     try{ await inv('respond_request',{key:p.key,accept:accept,remember:remember}); }catch(e){}
-    if(accept&&remember){
-      if(!S.peers.some(x=>x.id===p.peer_id)){
-        S.peers.push({id:p.peer_id,nick:p.peer_nick,ip:p.ip,port:0,trusted:true,last_seen:Date.now()});
-        renderSide();
+    if(accept){
+      await refreshPeers();
+      if(p.kind==='pair'){
+        const rec=S.peers.find(x=>x.id===p.peer_id);
+        if(rec) openChat(rec);
+        else openChat({id:p.peer_id,nick:p.peer_nick,ip:p.ip,port:0,trusted:true});
       }
     }
   }

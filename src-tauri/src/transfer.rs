@@ -1,4 +1,4 @@
-//! 会话传输：先握手（可要求接收方确认），再传文件或文本消息。
+//! 配对与传输：先配对（配对码 + 对方同意），配对成功后才可发消息与文件。
 
 use crate::settings;
 use serde::{Deserialize, Serialize};
@@ -29,8 +29,9 @@ pub struct Pending {
     pub peer_id: String,
     pub peer_nick: String,
     pub ip: String,
+    pub code: String,
+    pub kind: String, // "pair" 或 "send"
     pub files: Vec<String>,
-    pub is_msg: bool,
     pub preview: String,
 }
 
@@ -72,6 +73,12 @@ pub fn state() -> Shared { Arc::clone(shared()) }
 
 fn new_id() -> String { format!("{}", settings::now_ms()) }
 
+/// 生成 6 位配对码。
+fn gen_code() -> String {
+    use rand::Rng;
+    format!("{:06}", rand::thread_rng().gen_range(0..1_000_000u32))
+}
+
 pub fn start_receiver(port: u16, save_dir: String, nick: String, device_id: String) -> Result<String, String> {
     let listener = TcpListener::bind(("0.0.0.0", port))
         .map_err(|e| format!("监听端口 {} 失败：{}", port, e))?;
@@ -92,28 +99,67 @@ pub fn start_receiver(port: u16, save_dir: String, nick: String, device_id: Stri
     Ok(format!("0.0.0.0:{}", port))
 }
 
+fn is_trusted(peer_id: &str) -> bool {
+    settings::load().peers.iter().any(|p| p.id == peer_id && p.trusted)
+}
+
+fn mark_trusted(peer_id: &str, nick: &str, ip: &str, port: u16) {
+    let mut s = settings::load();
+    settings::upsert_peer(&mut s, settings::PeerRecord {
+        id: peer_id.to_string(),
+        nick: nick.to_string(),
+        ip: ip.to_string(),
+        port,
+        trusted: true,
+        last_seen: settings::now_ms(),
+    });
+    let _ = settings::save(&s);
+}
+
+/// 等待前端对某个 pending 做决定，最多等 60 秒。
+fn wait_decision(key: &str) -> Option<bool> {
+    let mut waited = 0u32;
+    loop {
+        std::thread::sleep(Duration::from_millis(150));
+        waited += 150;
+        let sh = shared();
+        let mut g = match sh.lock() { Ok(v) => v, Err(_) => return None };
+        if let Some(pos) = g.decisions.iter().position(|(k, _, _)| k == key) {
+            let d = g.decisions.remove(pos)?;
+            g.pending.retain(|p| p.key != key);
+            return Some(d.1);
+        }
+        if waited > 60000 {
+            g.pending.retain(|p| p.key != key);
+            return None;
+        }
+    }
+}
+
 fn handle_incoming(mut stream: TcpStream) {
-    stream.set_read_timeout(Some(Duration::from_secs(120))).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
     let mut reader = BufReader::new(match stream.try_clone() { Ok(v) => v, Err(_) => return });
     let mut line = String::new();
     if reader.read_line(&mut line).unwrap_or(0) == 0 { return; }
-    let hello: serde_json::Value = match serde_json::from_str(line.trim()) {
+    let head: serde_json::Value = match serde_json::from_str(line.trim()) {
         Ok(v) => v,
         Err(_) => return,
     };
-    let peer_id = hello["id"].as_str().unwrap_or("").to_string();
-    let peer_nick = hello["nick"].as_str().unwrap_or("未知设备").to_string();
-    let files: Vec<String> = hello["files"].as_array()
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-        .unwrap_or_default();
-    let preview = hello["preview"].as_str().unwrap_or("").to_string();
-    let is_msg = files.is_empty();
 
-    let trusted = {
-        let s = settings::load();
-        s.peers.iter().any(|p| p.id == peer_id && p.trusted)
-    };
-    if !trusted {
+    let peer_id = head["id"].as_str().unwrap_or("").to_string();
+    let peer_nick = head["nick"].as_str().unwrap_or("未知设备").to_string();
+    let peer_ip = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+    let kind = head["t"].as_str().unwrap_or("");
+
+    // ---------- 配对请求 ----------
+    if kind == "pair" {
+        if peer_id.is_empty() { return; }
+        if is_trusted(&peer_id) {
+            let _ = stream.write_all(b"{\"ok\":true,\"already\":true}\n");
+            let _ = stream.flush();
+            return;
+        }
+        let code = head["code"].as_str().unwrap_or("------").to_string();
         let key = new_id();
         {
             let sh = shared();
@@ -122,53 +168,44 @@ fn handle_incoming(mut stream: TcpStream) {
                 key: key.clone(),
                 peer_id: peer_id.clone(),
                 peer_nick: peer_nick.clone(),
-                ip: stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default(),
-                files: files.clone(),
-                is_msg,
-                preview: preview.clone(),
+                ip: peer_ip.clone(),
+                code: code.clone(),
+                kind: "pair".into(),
+                files: Vec::new(),
+                preview: String::new(),
             });
         }
-        let mut waited = 0u32;
-        let decision = loop {
-            std::thread::sleep(Duration::from_millis(200));
-            waited += 200;
-            let sh = shared();
-            let mut g = match sh.lock() { Ok(v) => v, Err(_) => return };
-            if let Some(pos) = g.decisions.iter().position(|(k, _, _)| *k == key) {
-                let d = g.decisions.remove(pos).unwrap();
-                g.pending.retain(|p| p.key != key);
-                break Some(d);
-            }
-            if waited > 60000 { g.pending.retain(|p| p.key != key); break None; }
-        };
-        match decision {
-            Some((_, true, remember)) => {
-                if remember {
-                    let mut s = settings::load();
-                    settings::upsert_peer(&mut s, settings::PeerRecord {
-                        id: peer_id.clone(), nick: peer_nick.clone(),
-                        ip: stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default(),
-                        port: 0, trusted: true, last_seen: settings::now_ms(),
-                    });
-                    let _ = settings::save(&s);
-                }
+        match wait_decision(&key) {
+            Some(true) => {
+                mark_trusted(&peer_id, &peer_nick, &peer_ip, 0);
                 let _ = stream.write_all(b"{\"ok\":true}\n");
+                let _ = stream.flush();
             }
-            _ => { let _ = stream.write_all(b"{\"ok\":false}\n"); return; }
+            _ => {
+                let _ = stream.write_all(b"{\"ok\":false}\n");
+                let _ = stream.flush();
+            }
         }
-    } else {
-        let _ = stream.write_all(b"{\"ok\":true}\n");
+        return;
     }
+
+    // ---------- 收发消息/文件（必须已配对） ----------
+    if !is_trusted(&peer_id) {
+        let _ = stream.write_all(b"{\"ok\":false,\"reason\":\"not_paired\"}\n");
+        let _ = stream.flush();
+        return;
+    }
+    let _ = stream.write_all(b"{\"ok\":true}\n");
     let _ = stream.flush();
 
     let save_dir = shared().lock().map(|g| g.save_dir.clone()).unwrap_or_default();
     loop {
-        let mut head = String::new();
-        match reader.read_line(&mut head) {
+        let mut h = String::new();
+        match reader.read_line(&mut h) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        let v: serde_json::Value = match serde_json::from_str(head.trim()) {
+        let v: serde_json::Value = match serde_json::from_str(h.trim()) {
             Ok(v) => v, Err(_) => break,
         };
         match v["t"].as_str().unwrap_or("") {
@@ -209,11 +246,12 @@ fn handle_incoming(mut stream: TcpStream) {
             }
             "msg" => {
                 let text = v["text"].as_str().unwrap_or("").to_string();
-                let m = ChatMsg {
-                    id: new_id(), peer_id: peer_id.clone(), dir: "in".into(),
-                    text: text.clone(), ts: settings::now_ms(),
-                };
-                if let Ok(mut g) = shared().lock() { g.inbox.push(m); }
+                if let Ok(mut g) = shared().lock() {
+                    g.inbox.push(ChatMsg {
+                        id: new_id(), peer_id: peer_id.clone(), dir: "in".into(),
+                        text: text.clone(), ts: settings::now_ms(),
+                    });
+                }
                 let _ = settings::append_chat(&peer_id, vec![serde_json::json!({
                     "id": new_id(), "peer_id": peer_id, "dir": "in", "type": "msg",
                     "text": text, "ts": settings::now_ms()
@@ -225,93 +263,154 @@ fn handle_incoming(mut stream: TcpStream) {
     }
 }
 
-pub fn send(peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String,
-            paths: Vec<String>, text: Option<String>) -> Result<(), String> {
+/// 发起配对：生成配对码，等待对方同意。
+pub fn pair_request(peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String)
+    -> Result<serde_json::Value, String>
+{
     let mut stream = TcpStream::connect((peer_ip.clone(), peer_port))
-        .map_err(|e| format!("连接 {} 失败：{}", peer_ip, e))?;
+        .map_err(|e| format!("连接失败：{}", e))?;
     stream.set_nodelay(true).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(70))).ok();
 
-    let (nick, my_id) = {
+    let (my_id, my_nick) = {
         let g = shared().lock().map_err(|e| e.to_string())?;
-        (g.nick.clone(), g.device_id.clone())
+        (g.device_id.clone(), g.nick.clone())
     };
-    let names: Vec<String> = paths.iter()
-        .map(|p| Path::new(p).file_name().and_then(|x| x.to_str()).unwrap_or("file").to_string())
-        .collect();
-    let preview = text.clone().unwrap_or_else(|| names.join(", "));
+    let code = gen_code();
     let hello = serde_json::json!({
-        "t": "hello", "id": my_id, "nick": nick,
-        "files": names, "preview": preview
+        "t": "pair", "id": my_id, "nick": my_nick, "code": code
     });
     stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
-    stream.flush().ok();
+    let _ = stream.flush();
 
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut resp = String::new();
-    reader.read_line(&mut resp).map_err(|e| e.to_string())?;
-    if !resp.contains("\"ok\":true") {
-        return Err("对方拒绝接收".to_string());
+    if reader.read_line(&mut resp).unwrap_or(0) == 0 {
+        return Err("对方未响应".to_string());
+    }
+    let ok = resp.contains("\"ok\":true");
+    if ok {
+        mark_trusted(&peer_id, &peer_nick, &peer_ip, peer_port);
+    }
+    Ok(serde_json::json!({"ok": ok, "code": code}))
+}
+
+/// 发送消息/文件：立即返回，实际传输在后台线程。
+pub fn send(peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String,
+            paths: Vec<String>, text: Option<String>) -> Result<(), String> {
+    if !is_trusted(&peer_id) {
+        return Err("尚未配对，请先配对".to_string());
+    }
+    let items = state();
+    let mut pending: Vec<(String, String, u64, String)> = Vec::new();
+    for p in &paths {
+        let name = Path::new(p).file_name().and_then(|x| x.to_str()).unwrap_or("file").to_string();
+        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let id = new_id();
+        if let Ok(mut g) = items.lock() {
+            g.items.push(Item {
+                id: id.clone(), peer_id: peer_id.clone(), peer_nick: peer_nick.clone(),
+                name: name.clone(), size, sent: 0, dir: "out".into(), done: false, error: String::new(),
+            });
+        }
+        pending.push((id, p.clone(), size, name));
     }
 
-    if let Some(t) = text {
-        let frame = serde_json::json!({"t": "msg", "text": t});
-        stream.write_all(format!("{}\n", frame).as_bytes()).map_err(|e| e.to_string())?;
+    // 本地先记录文字消息，界面立即显示
+    if let Some(ref t) = text {
         let _ = settings::append_chat(&peer_id, vec![serde_json::json!({
             "id": new_id(), "peer_id": peer_id, "dir": "out", "type": "msg",
             "text": t, "ts": settings::now_ms()
         })]);
     }
 
-    if !paths.is_empty() {
-        let items = state();
-        let mut pending: Vec<(String, String, u64, String)> = Vec::new();
-        for p in &paths {
-            let name = Path::new(p).file_name().and_then(|x| x.to_str()).unwrap_or("file").to_string();
-            let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-            let id = new_id();
-            if let Ok(mut g) = items.lock() {
-                g.items.push(Item {
-                    id: id.clone(), peer_id: peer_id.clone(), peer_nick: peer_nick.clone(),
-                    name: name.clone(), size, sent: 0, dir: "out".into(), done: false, error: String::new(),
-                });
-            }
-            pending.push((id, p.clone(), size, name));
-        }
-        std::thread::spawn(move || {
-            for (id, path, size, name) in pending {
-                let head = serde_json::json!({"t": "file", "name": name, "size": size});
-                if stream.write_all(format!("{}\n", head).as_bytes()).is_err() { break; }
-                let mut f = match File::open(&path) { Ok(v) => v, Err(_) => continue };
-                let mut buf = [0u8; 65536];
-                let mut sent = 0u64;
-                loop {
-                    match f.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if stream.write_all(&buf[..n]).is_err() { break; }
-                            sent += n as u64;
-                            if let Ok(mut g) = items.lock() {
-                                if let Some(it) = g.items.iter_mut().find(|x| x.id == id) { it.sent = sent; }
-                            }
+    std::thread::spawn(move || {
+        let mut stream = match TcpStream::connect((peer_ip.clone(), peer_port)) {
+            Ok(s) => s,
+            Err(e) => {
+                if let Ok(mut g) = items.lock() {
+                    for (id, _, _, _) in &pending {
+                        if let Some(it) = g.items.iter_mut().find(|x| &x.id == id) {
+                            it.done = true; it.error = format!("连接失败：{}", e);
                         }
-                        Err(_) => break,
                     }
                 }
-                if let Ok(mut g) = items.lock() {
-                    if let Some(it) = g.items.iter_mut().find(|x| x.id == id) { it.done = true; }
-                }
-                let _ = settings::append_chat(&peer_id, vec![serde_json::json!({
-                    "id": id, "peer_id": peer_id, "dir": "out", "type": "file",
-                    "name": name, "size": size, "ts": settings::now_ms()
-                })]);
+                return;
             }
-            let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
-            let _ = stream.flush();
+        };
+        stream.set_nodelay(true).ok();
+        stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
+
+        let (my_id, my_nick) = {
+            let g = match items.lock() { Ok(v) => v, Err(_) => return };
+            (g.device_id.clone(), g.nick.clone())
+        };
+        let hello = serde_json::json!({
+            "t": "send", "id": my_id, "nick": my_nick,
+            "files": pending.iter().map(|x| x.3.clone()).collect::<Vec<_>>(),
         });
-    } else {
+        if stream.write_all(format!("{}\n", hello).as_bytes()).is_err() { return; }
+        let _ = stream.flush();
+
+        let mut reader = BufReader::new(match stream.try_clone() { Ok(v) => v, Err(_) => return });
+        let mut resp = String::new();
+        let accepted = reader.read_line(&mut resp).map(|n| n > 0).unwrap_or(false)
+            && resp.contains("\"ok\":true");
+        if !accepted {
+            if let Ok(mut g) = items.lock() {
+                for (id, _, _, _) in &pending {
+                    if let Some(it) = g.items.iter_mut().find(|x| &x.id == id) {
+                        it.done = true;
+                        it.error = "对方未配对或已拒绝".to_string();
+                    }
+                }
+            }
+            return;
+        }
+
+        if let Some(t) = text {
+            let frame = serde_json::json!({"t": "msg", "text": t});
+            let _ = stream.write_all(format!("{}\n", frame).as_bytes());
+        }
+
+        for (id, path, size, name) in pending {
+            let head = serde_json::json!({"t": "file", "name": name, "size": size});
+            if stream.write_all(format!("{}\n", head).as_bytes()).is_err() {
+                if let Ok(mut g) = items.lock() {
+                    if let Some(it) = g.items.iter_mut().find(|x| x.id == id) {
+                        it.done = true; it.error = "写入失败".to_string();
+                    }
+                }
+                continue;
+            }
+            let mut f = match File::open(&path) { Ok(v) => v, Err(_) => continue };
+            let mut buf = [0u8; 65536];
+            let mut sent = 0u64;
+            loop {
+                match f.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if stream.write_all(&buf[..n]).is_err() { break; }
+                        sent += n as u64;
+                        if let Ok(mut g) = items.lock() {
+                            if let Some(it) = g.items.iter_mut().find(|x| x.id == id) { it.sent = sent; }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if let Ok(mut g) = items.lock() {
+                if let Some(it) = g.items.iter_mut().find(|x| x.id == id) { it.done = true; }
+            }
+            let _ = settings::append_chat(&peer_id, vec![serde_json::json!({
+                "id": id, "peer_id": peer_id, "dir": "out", "type": "file",
+                "name": name, "size": size, "ts": settings::now_ms()
+            })]);
+        }
         let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
         let _ = stream.flush();
-    }
+    });
+
     Ok(())
 }
 
