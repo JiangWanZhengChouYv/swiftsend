@@ -143,6 +143,12 @@ body{
 
 .pairCode{font:600 32px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:10px;text-align:center;padding:18px 0 16px;background:#f7f7f7;border-radius:6px;color:var(--ink)}
 .pairHint{text-align:center;font-size:12.5px;color:var(--sub);margin-top:12px}
+.pairInput{
+  display:block;width:100%;max-width:220px;margin:0 auto;text-align:center;
+  font:600 22px/1 ui-monospace,Menlo,monospace;letter-spacing:8px;
+  border:1px solid #ddd;border-radius:6px;padding:12px 8px;outline:none;background:#fafafa;color:#191919;
+}
+.pairInput:focus{border-color:#07c160;background:#fff}
 .reqLine{font-size:13.5px;color:#444;line-height:1.9;text-align:center}
 .reqLine b{color:var(--ink)}
 .fileList{max-height:150px;overflow-y:auto;margin-top:8px;text-align:left;background:#fafafa;border-radius:5px;padding:8px 10px}
@@ -288,19 +294,6 @@ body{
       </div>
     </section>
   </main>
-</div>
-
-<div class="overlay" id="domainModal" hidden>
-  <div class="sheet">
-    <div class="hd">转让域管理员</div>
-    <div class="bd">
-      <div style="font-size:12.5px;color:#888;line-height:1.7;margin-bottom:10px">
-        域管理员可以设定发现规则。转让后你将成为普通成员。
-      </div>
-      <div id="domainList" style="max-height:300px;overflow-y:auto"></div>
-    </div>
-    <div class="ft"><button id="domainCancel">取消</button></div>
-  </div>
 </div>
 
 <div class="overlay" id="groupModal" hidden>
@@ -710,8 +703,10 @@ function showNextRequest(){
     lines.push('<div class="reqLine"><b>'+esc(p.peer_nick||'设备')+'</b> '+(isPair?'请求与你配对':'向你发送了文件')+'</div>');
   }
   if(isPair){
-    lines.push('<div class="pairCode" style="margin:14px 0 10px;font-size:26px;letter-spacing:8px">'+esc(p.code||'------')+'</div>');
-    lines.push('<div style="text-align:center;font-size:11.5px;color:#999">确认与对方屏幕显示一致后再同意</div>');
+    lines.push('<div style="text-align:center;font-size:12.5px;color:#888;line-height:1.8;margin:8px 0 10px">'+
+      '请向对方索取 6 位验证码并输入，用于确认是本人</div>');
+    lines.push('<input id="pairInput" class="pairInput" type="text" inputmode="numeric" maxlength="6" placeholder="输入验证码" autocomplete="off">');
+    lines.push('<div id="pairErr" style="text-align:center;font-size:11.5px;color:#fa5151;height:16px;margin-top:6px"></div>');
   }else if(!isGroup){
     lines.push('<div class="fileList">'+(p.files||[]).slice(0,8).map(f=>'<div>· '+esc(f)+'</div>').join('')+
       ((p.files||[]).length>8?'<div>… 还有 '+((p.files||[]).length-8)+' 个</div>':'')+'</div>');
@@ -723,8 +718,20 @@ function showNextRequest(){
       ? '<button class="danger" id="reqReject">拒绝</button><button class="primary" id="reqOnce">同意配对</button>'
       : '<button class="danger" id="reqReject">拒绝</button><button class="primary" id="reqOnce">接收</button>');
   $('reqReject').onclick=()=>answerReq(false);
-  $('reqOnce').onclick=()=>answerReq(true);
+  $('reqOnce').onclick=()=>{
+    if(isPair){
+      const input=($('pairInput').value||'').trim();
+      const expect=String(p.code||'').trim();
+      if(input!==expect){
+        $('pairErr').textContent='验证码不正确，请核对对方屏幕';
+        $('pairInput').focus();
+        return;
+      }
+    }
+    answerReq(true);
+  };
   $('reqModal').hidden=false;
+  if(isPair){ setTimeout(()=>{ const el=$('pairInput'); if(el) el.focus(); },60); }
 }
 
 async function answerReq(accept){
@@ -784,7 +791,8 @@ async function pollPeers(){
       }catch(e){}
     }
     renderDevices(); renderConvs();
-    refreshDomain();
+    const line=$('domainLine');
+    if(line) line.textContent='同域 '+S.online.length+' 台设备';
     updateOutboxBadge();
   }catch(e){}
 }
@@ -1094,7 +1102,6 @@ function showGroupCtx(x,y,it){
 
 /* 建群 */
 $('btnNewGroup').onclick=()=>{
-  if(S.domain&&!S.domain.is_owner){ toast('只有域管理员可以建群',true); return; }
   $('gName').value=''; $('gVis').value='invite'; $('gDm').value='1'; $('groupModal').hidden=false;
 };
 $('gCancel').onclick=()=>{ $('groupModal').hidden=true; };
@@ -1113,61 +1120,6 @@ $('gCreate').onclick=async()=>{
 };
 $('memClose').onclick=()=>{ $('membersModal').hidden=true; };
 
-
-/* ============ 域管理员 ============ */
-async function refreshDomain(){
-  let d=null;
-  try{ d=await inv('domain_info'); }catch(e){ return; }
-  if(!d) return;
-  S.domain=d;
-  const line=$('domainLine');
-  if(d.is_owner){
-    line.textContent='你是域管理员 · 点击转让';
-    line.style.color='#07c160';
-    line.style.cursor='pointer';
-    line.onclick=openDomainTransfer;
-  }else{
-    line.textContent='管理员：'+(d.owner_nick||'—');
-    line.style.color='';
-    line.style.cursor='default';
-    line.onclick=null;
-  }
-  // 只有域管理员能建群
-  const ng=$('btnNewGroup');
-  ng.disabled=!d.is_owner;
-  ng.title=d.is_owner?'':'只有域管理员可以建群';
-}
-
-async function openDomainTransfer(){
-  const d=S.domain;
-  if(!d||!d.is_owner){ toast('你不是域管理员',true); return; }
-  const list=S.online.filter(p=>p.id!==S.deviceId);
-  const box=$('domainList');
-  if(!list.length){
-    box.innerHTML='<div style="text-align:center;color:#999;font-size:12.5px;padding:18px 0">当前没有其他设备</div>';
-  }else{
-    box.innerHTML='';
-    list.forEach(p=>{
-      const row=document.createElement('div');
-      row.className='memRow';
-      row.style.cursor='pointer';
-      row.innerHTML='<div class="ava">'+esc(initial(p.nick))+'</div>'+
-        '<div class="nm">'+esc(p.nick||'设备')+'</div>'+
-        '<div style="font-size:11px;color:#999">加入较晚</div>';
-      row.onclick=async()=>{
-        try{
-          await inv('domain_transfer',{targetId:p.id,targetRank:p.rank||0});
-          $('domainModal').hidden=true;
-          await refreshDomain();
-          toast('已转让给 '+(p.nick||'设备'));
-        }catch(e){ toast(String(e).replace(/^Error:\s*/,''),true); }
-      };
-      box.appendChild(row);
-    });
-  }
-  $('domainModal').hidden=false;
-}
-$('domainCancel').onclick=()=>{ $('domainModal').hidden=true; };
 
 $('btnDiscover').onclick=()=>{ renderDevices(); $('discoverModal').hidden=false; };
 $('discoverClose').onclick=()=>{ $('discoverModal').hidden=true; };
@@ -1311,7 +1263,6 @@ async function boot(){
 
   await refreshAll();
   await loadGroups();
-  refreshDomain();
   pollPeers();
   refreshFeed();
 

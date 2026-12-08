@@ -27,6 +27,11 @@ pub struct Settings {
     /// 加入序号：首次启动生成，最小者为域管理员
     #[serde(default)]
     pub rank: u64,
+    /// 已确认的域管理员（持久化，换网络不丢）
+    #[serde(default)]
+    pub domain_owner_id: String,
+    #[serde(default)]
+    pub domain_owner_nick: String,
 }
 
 impl Default for Settings {
@@ -39,6 +44,8 @@ impl Default for Settings {
             broadcast_ms: 1500,
             peers: Vec::new(),
             rank: 0,
+            domain_owner_id: String::new(),
+            domain_owner_nick: String::new(),
         }
     }
 }

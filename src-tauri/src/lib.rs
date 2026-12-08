@@ -407,9 +407,6 @@ fn group_list() -> Vec<groups::Group> { groups::load_groups() }
 
 #[tauri::command]
 fn group_create(name: String, visibility: String, restrict_dm: bool) -> Result<groups::Group, String> {
-    if !is_domain_owner() {
-        return Err("只有域管理员可以建群".to_string());
-    }
     let s = settings::load();
     let my_port = SELF.get().map(|x| x.3).unwrap_or(0);
     let my_ip = local_ip();
@@ -495,59 +492,6 @@ fn group_shares(group_id: String, peer_id: String) -> bool {
         .unwrap_or(false)
 }
 
-
-// ==================== 域管理 ====================
-
-#[derive(Serialize)]
-struct DomainInfo {
-    my_id: String,
-    my_rank: u64,
-    owner_id: String,
-    owner_nick: String,
-    owner_rank: u64,
-    is_owner: bool,
-}
-
-/// 自己是否域管理员（rank 在所有在线设备中最小）。
-fn is_domain_owner() -> bool {
-    let my_rank = settings::load().rank;
-    peers().iter().all(|p| p.rank == 0 || p.rank > my_rank)
-}
-
-/// 域管理员 = 所有在线设备中 rank 最小者（自己参与比较）。
-#[tauri::command]
-fn domain_info() -> DomainInfo {
-    let s = settings::load();
-    let my_rank = s.rank;
-    let mut best = (s.device_id.clone(), s.nick.clone(), my_rank);
-    for p in peers() {
-        if p.rank > 0 && p.rank < best.2 {
-            best = (p.id.clone(), p.nick.clone(), p.rank);
-        }
-    }
-    DomainInfo {
-        my_id: s.device_id.clone(),
-        my_rank,
-        is_owner: best.0 == s.device_id,
-        owner_id: best.0,
-        owner_nick: best.1,
-        owner_rank: best.2,
-    }
-}
-
-/// 转让管理员：把自己的序号让到最大，接收方拿到更小的序号。
-#[tauri::command]
-fn domain_transfer(target_id: String, target_rank: u64) -> Result<(), String> {
-    let mut s = settings::load();
-    // 当前所有已知 rank 的最大值
-    let max_rank = peers().iter().map(|p| p.rank).chain(std::iter::once(s.rank)).max().unwrap_or(0);
-    if s.rank > target_rank {
-        return Err("对方加入更晚，无法转让".into());
-    }
-    let _ = target_id;
-    s.rank = max_rank + 1;
-    settings::save(&s)
-}
 
 /// 在线设备 (id, ip, port)，供全量同步使用。
 pub fn peers_for_sync() -> Vec<(String, String, u16)> {
@@ -644,8 +588,7 @@ pub fn run() {
             files_size,
             has_key,
             full_sync,
-            domain_info,
-            domain_transfer,
+            full_sync,
             notification_granted,
             request_notification,
             set_active_peer,
