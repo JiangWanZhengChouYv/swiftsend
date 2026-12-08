@@ -63,6 +63,7 @@ fn gen_group_id() -> String {
 }
 
 pub fn create(name: String, owner_id: String, owner_nick: String,
+              owner_ip: String, owner_port: u16,
               visibility: String, restrict_dm: bool) -> Result<Group, String> {
     let g = Group {
         id: gen_group_id(),
@@ -70,7 +71,7 @@ pub fn create(name: String, owner_id: String, owner_nick: String,
         owner_id: owner_id.clone(),
         owner_nick: owner_nick.clone(),
         members: vec![Member {
-            id: owner_id, nick: owner_nick, ip: String::new(), port: 0,
+            id: owner_id, nick: owner_nick, ip: owner_ip, port: owner_port,
             role: "owner".into(), last_seen: settings::now_ms(),
         }],
         visibility,

@@ -410,7 +410,9 @@ fn group_create(name: String, visibility: String, restrict_dm: bool) -> Result<g
         return Err("只有域管理员可以建群".to_string());
     }
     let s = settings::load();
-    groups::create(name, s.device_id, s.nick, visibility, restrict_dm)
+    let my_port = SELF.get().map(|x| x.3).unwrap_or(0);
+    let my_ip = local_ip();
+    groups::create(name, s.device_id, s.nick, my_ip, my_port, visibility, restrict_dm)
 }
 
 #[tauri::command]
@@ -429,8 +431,12 @@ async fn group_invite(group_id: String, peer_ip: String, peer_port: u16, peer_id
 }
 
 #[tauri::command]
-fn group_add_member(group_id: String, id: String, nick: String, ip: String, port: u16) -> Result<(), String> {
-    transfer::add_group_member(group_id, id, nick, ip, port)
+async fn group_add_member(group_id: String, id: String, nick: String, ip: String, port: u16) -> Result<(), String> {
+    let gid = group_id.clone();
+    transfer::add_group_member(group_id, id, nick, ip, port)?;
+    // 通知其他成员更新成员表
+    let _ = tokio::task::spawn_blocking(move || transfer::broadcast_members(gid)).await;
+    Ok(())
 }
 
 #[tauri::command]

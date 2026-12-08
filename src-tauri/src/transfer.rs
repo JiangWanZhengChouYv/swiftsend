@@ -67,6 +67,18 @@ pub struct Inner {
 
 pub type Shared = Arc<Mutex<Inner>>;
 
+/// 已处理过的群消息 ID，防止泛洪风暴。
+static SEEN_MSGS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+
+fn mark_seen(msg_id: &str) -> bool {
+    let m = SEEN_MSGS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    let mut g = match m.lock() { Ok(v) => v, Err(_) => return true };
+    if g.contains(msg_id) { return false; }
+    g.insert(msg_id.to_string());
+    if g.len() > 4000 { g.clear(); g.insert(msg_id.to_string()); }
+    true
+}
+
 fn shared() -> &'static Shared {
     static S: OnceLock<Shared> = OnceLock::new();
     S.get_or_init(|| Arc::new(Mutex::new(Inner {
@@ -320,28 +332,38 @@ fn handle_incoming(mut stream: TcpStream) {
             }
             "group_msg" => {
                 let gid = v["group_id"].as_str().unwrap_or("").to_string();
+                let msg_id = v["msg_id"].as_str().unwrap_or("").to_string();
                 let from_id = v["from_id"].as_str().unwrap_or(&peer_id).to_string();
                 let from_nick = v["from_nick"].as_str().unwrap_or("").to_string();
                 let text = v["text"].as_str().unwrap_or("").to_string();
                 let ts = v["ts"].as_u64().unwrap_or_else(settings::now_ms);
                 if gid.is_empty() || text.is_empty() { continue; }
+                // 去重：同一条消息只处理一次
+                if !msg_id.is_empty() && !mark_seen(&msg_id) { continue; }
+
+                // 合并对方带来的成员表（去中心化：每个人都持有完整记录）
+                if let Some(arr) = v["members"].as_array() { merge_members(&gid, arr); }
 
                 let _ = settings::append_chat(&gid, vec![serde_json::json!({
                     "id": new_id(), "peer_id": gid, "dir": "in", "type": "msg",
-                    "text": text, "ts": ts, "from_id": from_id, "from_nick": from_nick
+                    "text": text, "ts": ts, "from_id": from_id, "from_nick": from_nick,
+                    "msg_id": msg_id
                 })]);
 
-                // 我是群主：转发给其他成员
+                // 泛洪：转发给除来源和自己以外的所有成员
+                let my_id = shared().lock().map(|g| g.device_id.clone()).unwrap_or_default();
                 if let Some(grp) = crate::groups::get(&gid) {
-                    if grp.owner_id == shared().lock().map(|g| g.device_id.clone()).unwrap_or_default() {
-                        for m in grp.members.iter().filter(|m| m.id != from_id && m.id != grp.owner_id) {
-                            if m.ip.is_empty() { continue; }
-                            let _ = forward_group_msg(&m.ip, m.port, &gid, &from_id, &from_nick, &text, ts);
-                        }
+                    for m in grp.members.iter().filter(|m| m.id != from_id && m.id != my_id) {
+                        if m.ip.is_empty() || m.port == 0 { continue; }
+                        let _ = forward_group_msg(&m.ip, m.port, &gid, &msg_id, &from_id, &from_nick, &text, ts, &grp.members);
                     }
                 }
-                // 通知
                 crate::notify_background(&gid, &from_nick, &text);
+            }
+            "group_members" => {
+                let gid = v["group_id"].as_str().unwrap_or("").to_string();
+                if gid.is_empty() { continue; }
+                if let Some(arr) = v["members"].as_array() { merge_members(&gid, arr); }
             }
             "group_sync" => {
                 let gid = v["group_id"].as_str().unwrap_or("").to_string();
@@ -561,8 +583,36 @@ pub fn decide(key: String, accept: bool, remember: bool) -> Result<(), String> {
 
 // ==================== 群组操作 ====================
 
-/// 向某成员转发一条群消息（群主中继）。
-fn forward_group_msg(ip: &str, port: u16, gid: &str, from_id: &str, from_nick: &str, text: &str, ts: u64) -> Result<(), String> {
+/// 合并对方带来的成员表（去中心化：所有人都持有完整记录）。
+fn merge_members(gid: &str, arr: &[serde_json::Value]) {
+    let mut grp = match crate::groups::get(gid) { Some(g) => g, None => return };
+    let mut changed = false;
+    for v in arr {
+        let id = v["id"].as_str().unwrap_or("");
+        if id.is_empty() { continue; }
+        let ip = v["ip"].as_str().unwrap_or("").to_string();
+        let port = v["port"].as_u64().unwrap_or(0) as u16;
+        let nick = v["nick"].as_str().unwrap_or("").to_string();
+        if let Some(m) = grp.members.iter_mut().find(|m| m.id == id) {
+            if !ip.is_empty() && port > 0 && (m.ip != ip || m.port != port) {
+                m.ip = ip; m.port = port; changed = true;
+            }
+            if !nick.is_empty() && m.nick != nick { m.nick = nick; changed = true; }
+        } else {
+            grp.members.push(crate::groups::Member {
+                id: id.to_string(), nick, ip, port,
+                role: "member".into(), last_seen: settings::now_ms(),
+            });
+            changed = true;
+        }
+    }
+    if changed { let _ = crate::groups::upsert(grp); }
+}
+
+/// 转发一条群消息给某成员（带消息 ID 与完整成员表，供对方补全记录）。
+fn forward_group_msg(ip: &str, port: u16, gid: &str, msg_id: &str,
+                     from_id: &str, from_nick: &str, text: &str, ts: u64,
+                     members: &[crate::groups::Member]) -> Result<(), String> {
     if ip.is_empty() || port == 0 { return Err("成员地址缺失".into()); }
     let mut stream = TcpStream::connect((ip, port)).map_err(|e| e.to_string())?;
     stream.set_nodelay(true).ok();
@@ -577,7 +627,9 @@ fn forward_group_msg(ip: &str, port: u16, gid: &str, from_id: &str, from_nick: &
     let mut resp = String::new();
     let _ = reader.read_line(&mut resp);
     let frame = serde_json::json!({
-        "t":"group_msg","group_id":gid,"from_id":from_id,"from_nick":from_nick,"text":text,"ts":ts
+        "t":"group_msg","group_id":gid,"msg_id":msg_id,
+        "from_id":from_id,"from_nick":from_nick,"text":text,"ts":ts,
+        "members":members
     });
     stream.write_all(format!("{}\n", frame).as_bytes()).map_err(|e| e.to_string())?;
     let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
@@ -585,7 +637,8 @@ fn forward_group_msg(ip: &str, port: u16, gid: &str, from_id: &str, from_nick: &
     Ok(())
 }
 
-/// 发送群消息：本地落盘，再交给群主（或群主自己转发）。
+/// 发送群消息：先落本地（离线也能发），再尽力广播给在线成员。
+/// 转发失败不影响发送结果，对方上线后会通过 group_sync 补齐。
 pub fn send_group_msg(group_id: String, text: String) -> Result<(), String> {
     let grp = crate::groups::get(&group_id).ok_or("群不存在")?;
     let (my_id, my_nick) = {
@@ -593,23 +646,21 @@ pub fn send_group_msg(group_id: String, text: String) -> Result<(), String> {
         (g.device_id.clone(), g.nick.clone())
     };
     let ts = settings::now_ms();
+    let msg_id = format!("m{}-{}", ts, &new_id()[..6.min(new_id().len())]);
+    mark_seen(&msg_id);
+
     let _ = settings::append_chat(&group_id, vec![serde_json::json!({
         "id": new_id(), "peer_id": group_id, "dir": "out", "type": "msg",
-        "text": text, "ts": ts, "from_id": my_id, "from_nick": my_nick
+        "text": text, "ts": ts, "from_id": my_id, "from_nick": my_nick,
+        "msg_id": msg_id
     })]);
 
-    let is_owner = grp.owner_id == my_id;
-    if is_owner {
-        // 群主直接转发给所有其他成员
-        for m in grp.members.iter().filter(|m| m.id != my_id) {
-            let _ = forward_group_msg(&m.ip, m.port, &group_id, &my_id, &my_nick, &text, ts);
-        }
-        return Ok(());
+    // 泛洪：发给所有其他成员，失败的忽略（离线成员靠上线同步补齐）
+    for m in grp.members.iter().filter(|m| m.id != my_id) {
+        if m.ip.is_empty() || m.port == 0 { continue; }
+        let _ = forward_group_msg(&m.ip, m.port, &group_id, &msg_id, &my_id, &my_nick, &text, ts, &grp.members);
     }
-
-    // 成员：发给群主
-    let owner = grp.members.iter().find(|m| m.id == grp.owner_id).ok_or("群主信息缺失")?;
-    forward_group_msg(&owner.ip, owner.port, &group_id, &my_id, &my_nick, &text, ts)
+    Ok(())
 }
 
 /// 邀请某设备加入群。
@@ -643,24 +694,32 @@ pub fn add_group_member(group_id: String, id: String, nick: String, ip: String, 
     Ok(())
 }
 
-/// 成员上线后向群主拉取缺失的群消息。
+/// 成员上线后向任意在线成员拉取缺失的群消息（去中心化，不依赖群主）。
 pub fn sync_group(group_id: String) -> Result<usize, String> {
     let grp = crate::groups::get(&group_id).ok_or("群不存在")?;
     let (my_id, my_nick) = {
         let g = shared().lock().map_err(|e| e.to_string())?;
         (g.device_id.clone(), g.nick.clone())
     };
-    if grp.owner_id == my_id { return Ok(0); }
-    let owner = grp.members.iter().find(|m| m.id == grp.owner_id).ok_or("群主信息缺失")?;
-    if owner.ip.is_empty() || owner.port == 0 { return Err("群主地址缺失".into()); }
-
     let hist = settings::load_chat(&group_id);
-    let since = hist.last().and_then(|m| m["ts"].as_u64()).unwrap_or(0);
+    let since = hist.iter().filter_map(|m| m["ts"].as_u64()).max().unwrap_or(0);
 
-    let mut stream = TcpStream::connect((owner.ip.as_str(), owner.port))
-        .map_err(|e| format!("连接群主失败：{}", e))?;
+    let mut total = 0usize;
+    for m in grp.members.iter().filter(|m| m.id != my_id) {
+        if m.ip.is_empty() || m.port == 0 { continue; }
+        if let Ok(n) = pull_from(&m.ip, m.port, &group_id, &my_id, &my_nick, since) {
+            total += n;
+            break;
+        }
+    }
+    Ok(total)
+}
+
+/// 从指定成员拉取 since 之后的群消息。
+fn pull_from(ip: &str, port: u16, gid: &str, my_id: &str, my_nick: &str, since: u64) -> Result<usize, String> {
+    let mut stream = TcpStream::connect((ip, port)).map_err(|e| e.to_string())?;
     stream.set_nodelay(true).ok();
-    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(8))).ok();
 
     let hello = serde_json::json!({"t":"send","id":my_id,"nick":my_nick,"files":[]});
     stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
@@ -668,7 +727,7 @@ pub fn sync_group(group_id: String) -> Result<usize, String> {
     let mut resp = String::new();
     let _ = reader.read_line(&mut resp);
 
-    let req = serde_json::json!({"t":"group_sync","group_id":group_id,"since":since});
+    let req = serde_json::json!({"t":"group_sync","group_id":gid,"since":since});
     stream.write_all(format!("{}\n", req).as_bytes()).map_err(|e| e.to_string())?;
     let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
     let _ = stream.flush();
@@ -688,13 +747,13 @@ pub fn sync_group(group_id: String) -> Result<usize, String> {
         let ts = v["ts"].as_u64().unwrap_or(0);
         let text = v["text"].as_str().unwrap_or("");
         if text.is_empty() { continue; }
-        // 去重：同 ts + 同内容已存在则跳过
-        let exists = settings::load_chat(&group_id).iter().any(|m| {
+        if let Some(arr) = v["members"].as_array() { merge_members(gid, arr); }
+        let exists = settings::load_chat(gid).iter().any(|m| {
             m["ts"].as_u64() == Some(ts) && m["text"].as_str() == Some(text)
         });
         if exists { continue; }
-        let _ = settings::append_chat(&group_id, vec![serde_json::json!({
-            "id": new_id(), "peer_id": group_id, "dir": "in", "type": "msg",
+        let _ = settings::append_chat(gid, vec![serde_json::json!({
+            "id": new_id(), "peer_id": gid, "dir": "in", "type": "msg",
             "text": text, "ts": ts,
             "from_id": v["from_id"].as_str().unwrap_or(""),
             "from_nick": v["from_nick"].as_str().unwrap_or("")
@@ -702,4 +761,35 @@ pub fn sync_group(group_id: String) -> Result<usize, String> {
         count += 1;
     }
     Ok(count)
+}
+
+/// 把最新成员表推给所有成员（成员变更后调用）。
+pub fn broadcast_members(group_id: String) -> Result<(), String> {
+    let grp = crate::groups::get(&group_id).ok_or("群不存在")?;
+    let (my_id, my_nick) = {
+        let g = shared().lock().map_err(|e| e.to_string())?;
+        (g.device_id.clone(), g.nick.clone())
+    };
+    for m in grp.members.iter().filter(|m| m.id != my_id) {
+        if m.ip.is_empty() || m.port == 0 { continue; }
+        let _ = push_members(&m.ip, m.port, &group_id, &my_id, &my_nick, &grp.members);
+    }
+    Ok(())
+}
+
+fn push_members(ip: &str, port: u16, gid: &str, my_id: &str, my_nick: &str,
+                members: &[crate::groups::Member]) -> Result<(), String> {
+    let mut stream = TcpStream::connect((ip, port)).map_err(|e| e.to_string())?;
+    stream.set_nodelay(true).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(4))).ok();
+    let hello = serde_json::json!({"t":"send","id":my_id,"nick":my_nick,"files":[]});
+    stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut resp = String::new();
+    let _ = reader.read_line(&mut resp);
+    let frame = serde_json::json!({"t":"group_members","group_id":gid,"members":members});
+    stream.write_all(format!("{}\n", frame).as_bytes()).map_err(|e| e.to_string())?;
+    let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
+    let _ = stream.flush();
+    Ok(())
 }
