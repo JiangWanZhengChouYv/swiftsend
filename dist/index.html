@@ -769,9 +769,15 @@ async function pollPeers(){
     const ps=await inv('peers')||[];
     const prev=new Set(S.online.map(p=>p.id));
     S.online=ps;
-    // 新上线的设备：补发离线消息
+    // 新上线或缺少公钥的已配对设备：补发离线消息 + 交换密钥
     for(const p of ps){
-      if(prev.has(p.id)) continue;
+      const isNew=!prev.has(p.id);
+      const paired=S.convs.some(c=>c.peer_id===p.id);
+      let needKey=false;
+      if(paired){
+        try{ needKey=!(await inv('has_key',{peerId:p.id})); }catch(e){}
+      }
+      if(!isNew&&!needKey) continue;
       try{
         const n=await inv('flush_outbox',{peerId:p.id,ip:p.ip,port:p.port});
         if(n>0) toast('已向 '+(p.nick||'对方')+' 补发 '+n+' 条离线消息');

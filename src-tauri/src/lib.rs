@@ -479,6 +479,9 @@ async fn flush_outbox(peer_id: String, ip: String, port: u16) -> Result<usize, S
 fn outbox_count() -> usize { transfer::outbox_count() }
 
 #[tauri::command]
+fn has_key(peer_id: String) -> bool { crypto::has_key(&peer_id) }
+
+#[tauri::command]
 fn files_size(paths: Vec<String>) -> u64 {
     paths.iter()
         .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
@@ -546,6 +549,18 @@ fn domain_transfer(target_id: String, target_rank: u64) -> Result<(), String> {
     settings::save(&s)
 }
 
+/// 在线设备 (id, ip, port)，供全量同步使用。
+pub fn peers_for_sync() -> Vec<(String, String, u16)> {
+    peers().into_iter().map(|p| (p.id, p.ip, p.port)).collect()
+}
+
+#[tauri::command]
+async fn full_sync() -> Result<usize, String> {
+    tokio::task::spawn_blocking(transfer::full_sync)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -554,6 +569,20 @@ pub fn run() {
             let _ = APP.set(app.handle().clone());
             // 首次启动生成长期密钥对
             let _ = crypto::load_keys();
+            // 后台巡检：补公钥 + 定期全量对账（每人都是数据节点）
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(10));
+                loop {
+                    for p in peers() {
+                        if p.rank == 0 { continue; }
+                        if crypto::has_key(&p.id) { continue; }
+                        let _ = transfer::flush_outbox(p.id.clone(), p.ip.clone(), p.port);
+                    }
+                    // 全量同步：群消息 + 中继密文
+                    let _ = transfer::full_sync();
+                    std::thread::sleep(std::time::Duration::from_secs(300));
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -613,6 +642,8 @@ pub fn run() {
             flush_outbox,
             outbox_count,
             files_size,
+            has_key,
+            full_sync,
             domain_info,
             domain_transfer,
             notification_granted,

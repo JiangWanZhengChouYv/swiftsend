@@ -334,7 +334,7 @@ fn handle_incoming(mut stream: TcpStream) {
                     let nonce = v["nonce"].as_str().unwrap_or("");
                     match crate::crypto::decrypt(&peer_id, cipher, nonce) {
                         Some(t) => t,
-                        None => { continue; }  // 解不开就丢弃，避免显示乱码
+                        None => "[无法解密的消息，可能密钥已更新]".to_string()
                     }
                 } else {
                     v["text"].as_str().unwrap_or("").to_string()
@@ -412,7 +412,13 @@ fn handle_incoming(mut stream: TcpStream) {
                         crate::notify_background(&from_id, &from_nick, &text);
                     }
                 } else {
-                    // 中继：只转发密文，看不到内容
+                    // 中继：存一份密文（收件人上线后可来取），再转发
+                    store_relay(RelayItem {
+                        to: to.clone(), from_id: from_id.clone(), from_nick: from_nick.clone(),
+                        cipher: v["cipher"].as_str().unwrap_or("").to_string(),
+                        nonce: v["nonce"].as_str().unwrap_or("").to_string(),
+                        msg_id: msg_id.clone(), ts,
+                    });
                     if let Some(grp) = crate::groups::get(&gid) {
                         for m in grp.members.iter().filter(|m| m.id != from_id && m.id != my_id) {
                             if m.ip.is_empty() || m.port == 0 { continue; }
@@ -423,6 +429,22 @@ fn handle_incoming(mut stream: TcpStream) {
                         }
                     }
                 }
+            }
+            "relay_fetch" => {
+                let to = v["to"].as_str().unwrap_or("").to_string();
+                let since = v["since"].as_u64().unwrap_or(0);
+                if to.is_empty() { continue; }
+                let items = load_relay_for(&to, since);
+                for it in items {
+                    let frame = serde_json::json!({
+                        "t":"relay_dm","group_id":v["group_id"].as_str().unwrap_or(""),
+                        "to":it.to,"from_id":it.from_id,"from_nick":it.from_nick,
+                        "cipher":it.cipher,"nonce":it.nonce,"msg_id":it.msg_id,"ts":it.ts,
+                        "replay":true
+                    });
+                    if stream.write_all(format!("{}\n", frame).as_bytes()).is_err() { break; }
+                }
+                let _ = stream.flush();
             }
             "group_members" => {
                 let gid = v["group_id"].as_str().unwrap_or("").to_string();
@@ -610,8 +632,14 @@ pub fn send(peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String,
 
         let mut reader = BufReader::new(match stream.try_clone() { Ok(v) => v, Err(_) => return });
         let mut resp = String::new();
-        let accepted = reader.read_line(&mut resp).map(|n| n > 0).unwrap_or(false)
-            && resp.contains("\"ok\":true");
+        let got = reader.read_line(&mut resp).map(|n| n > 0).unwrap_or(false);
+        // 每次连接都刷新对方公钥，避免缓存过期导致对方解不开
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(resp.trim()) {
+            if let Some(pk) = v["pub"].as_str() {
+                crate::crypto::remember_peer(&peer_id, pk);
+            }
+        }
+        let accepted = got && resp.contains("\"ok\":true");
         if !accepted {
             if let Ok(mut g) = items.lock() {
                 for (id, _, _, _) in &pending {
@@ -949,7 +977,6 @@ pub fn flush_outbox(peer_id: String, ip: String, port: u16) -> Result<usize, Str
     let list = load_outbox();
     if list.is_empty() { return Ok(0); }
     let mine: Vec<OutboxItem> = list.iter().filter(|x| x.peer_id == peer_id).cloned().collect();
-    if mine.is_empty() { return Ok(0); }
 
     let (my_id, my_nick) = {
         let g = shared().lock().map_err(|e| e.to_string())?;
@@ -958,12 +985,27 @@ pub fn flush_outbox(peer_id: String, ip: String, port: u16) -> Result<usize, Str
     let mut stream = TcpStream::connect((ip.as_str(), port)).map_err(|e| e.to_string())?;
     stream.set_nodelay(true).ok();
     stream.set_read_timeout(Some(Duration::from_secs(6))).ok();
-    let hello = serde_json::json!({"t":"send","id":my_id,"nick":my_nick,"files":[]});
+    let hello = serde_json::json!({
+        "t":"send","id":my_id,"nick":my_nick,
+        "pub":crate::crypto::my_public(),"files":[]
+    });
     stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut resp = String::new();
     let _ = reader.read_line(&mut resp);
+    // 刷新对方公钥后再加密，避免缓存过期
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(resp.trim()) {
+        if let Some(pk) = v["pub"].as_str() {
+            crate::crypto::remember_peer(&peer_id, pk);
+        }
+    }
     if !resp.contains("\"ok\":true") { return Err("对方未接受".into()); }
+    // 没有待发消息也到此为止：上面的握手已完成公钥交换
+    if mine.is_empty() {
+        let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
+        let _ = stream.flush();
+        return Ok(0);
+    }
 
     let mut sent_ids = Vec::new();
     for it in &mine {
@@ -1083,4 +1125,117 @@ pub fn relay_dm(peer_id: &str, peer_nick: &str, text: &str) -> Result<bool, Stri
     }
     let _ = peer_nick;
     Ok(delivered)
+}
+
+// ==================== 中继密文存储（每人都是数据节点） ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayItem {
+    pub to: String,
+    pub from_id: String,
+    pub from_nick: String,
+    pub cipher: String,
+    pub nonce: String,
+    pub msg_id: String,
+    pub ts: u64,
+}
+
+fn relay_path() -> std::path::PathBuf {
+    crate::settings::base_dir().join("relay_store.json")
+}
+
+fn load_relay_all() -> Vec<RelayItem> {
+    std::fs::read_to_string(relay_path())
+        .ok()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+fn save_relay_all(items: &[RelayItem]) {
+    let p = relay_path();
+    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+    if let Ok(v) = serde_json::to_string(items) {
+        let _ = std::fs::write(&p, v);
+    }
+}
+
+/// 保存一条中继密文（同一 msg_id 只存一次）。
+fn store_relay(item: RelayItem) {
+    let mut list = load_relay_all();
+    if list.iter().any(|x| x.msg_id == item.msg_id) { return; }
+    list.push(item);
+    // 上限保护，避免无限增长
+    if list.len() > 5000 { list.drain(0..1000); }
+    save_relay_all(&list);
+}
+
+/// 取出某人的密文（since 之后）。
+fn load_relay_for(to: &str, since: u64) -> Vec<RelayItem> {
+    load_relay_all().into_iter()
+        .filter(|x| x.to == to && x.ts > since)
+        .collect()
+}
+
+/// 向某设备拉取发给我的中继密文。
+fn pull_relay(ip: &str, port: u16, peer_id: &str, my_id: &str, my_nick: &str, since: u64) -> Result<usize, String> {
+    let mut stream = TcpStream::connect((ip, port)).map_err(|e| e.to_string())?;
+    stream.set_nodelay(true).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(8))).ok();
+    let hello = serde_json::json!({"t":"send","id":my_id,"nick":my_nick,"pub":crate::crypto::my_public(),"files":[]});
+    stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut resp = String::new();
+    let _ = reader.read_line(&mut resp);
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(resp.trim()) {
+        if let Some(pk) = v["pub"].as_str() { crate::crypto::remember_peer(peer_id, pk); }
+    }
+    let req = serde_json::json!({"t":"relay_fetch","to":my_id,"since":since});
+    stream.write_all(format!("{}\n", req).as_bytes()).map_err(|e| e.to_string())?;
+    let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
+    let _ = stream.flush();
+
+    let mut got = 0usize;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) { Ok(0) | Err(_) => break, Ok(_) => {} }
+        let v: serde_json::Value = match serde_json::from_str(line.trim()) { Ok(v) => v, Err(_) => break };
+        if v["t"].as_str() != Some("relay_dm") { continue; }
+        let from_id = v["from_id"].as_str().unwrap_or("").to_string();
+        let cipher = v["cipher"].as_str().unwrap_or("");
+        let nonce = v["nonce"].as_str().unwrap_or("");
+        let msg_id = v["msg_id"].as_str().unwrap_or("").to_string();
+        let ts = v["ts"].as_u64().unwrap_or(0);
+        if msg_id.is_empty() || !mark_seen(&msg_id) { continue; }
+        if let Some(text) = crate::crypto::decrypt(&from_id, cipher, nonce) {
+            let _ = settings::append_chat(&from_id, vec![serde_json::json!({
+                "id": new_id(), "peer_id": from_id, "dir": "in", "type": "msg",
+                "text": text, "ts": ts, "relayed": true
+            })]);
+            got += 1;
+        }
+    }
+    Ok(got)
+}
+
+
+/// 全量对账：向所有在线设备拉取群消息与中继密文。
+pub fn full_sync() -> Result<usize, String> {
+    let my_id = shared().lock().map(|g| g.device_id.clone()).unwrap_or_default();
+    let my_nick = shared().lock().map(|g| g.nick.clone()).unwrap_or_default();
+    if my_id.is_empty() { return Ok(0); }
+    let mut total = 0usize;
+
+    // 1) 各群补消息
+    for g in crate::groups::load_groups() {
+        if let Ok(n) = sync_group(g.id.clone()) { total += n; }
+    }
+
+    // 2) 向在线设备拉取发给我的中继密文
+    let online = crate::peers_for_sync();
+    let hist = load_relay_all();
+    let since = hist.iter().map(|x| x.ts).max().unwrap_or(0);
+    for (pid, ip, port) in online {
+        if let Ok(n) = pull_relay(&ip, port, &pid, &my_id, &my_nick, since) { total += n; }
+    }
+    Ok(total)
 }
