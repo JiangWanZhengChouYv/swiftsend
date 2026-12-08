@@ -43,7 +43,7 @@ impl Default for Settings {
     }
 }
 
-fn base_dir() -> PathBuf {
+pub fn base_dir() -> PathBuf {
     let base = std::env::var("APPDATA")
         .or_else(|_| std::env::var("HOME"))
         .unwrap_or_else(|_| ".".to_string());

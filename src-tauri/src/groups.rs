@@ -29,18 +29,8 @@ pub struct Group {
     pub created_at: u64,
 }
 
-fn base_dir() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_else(|_| ".".to_string());
-    let name = match std::env::var("SWIFTSEND_INSTANCE").ok().filter(|s| !s.trim().is_empty()) {
-        Some(s) => format!(".swiftchat-{}", s.trim()),
-        None => ".swiftchat".to_string(),
-    };
-    PathBuf::from(base).join(name)
-}
 
-fn groups_path() -> PathBuf { base_dir().join("groups.json") }
+fn groups_path() -> PathBuf { crate::settings::base_dir().join("groups.json") }
 
 pub fn load_groups() -> Vec<Group> {
     fs::read_to_string(groups_path())
@@ -103,7 +93,7 @@ pub fn remove(group_id: &str) -> Result<(), String> {
     all.retain(|g| g.id != group_id);
     save_groups(&all)?;
     // 清理群消息
-    let chat = base_dir().join("chats").join(format!("{}.json", group_id));
+    let chat = crate::settings::base_dir().join("chats").join(format!("{}.json", group_id));
     let _ = fs::remove_file(chat);
     Ok(())
 }

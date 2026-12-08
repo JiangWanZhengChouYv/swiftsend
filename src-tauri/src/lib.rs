@@ -1,4 +1,5 @@
 mod config;
+mod crypto;
 mod discovery;
 mod groups;
 mod settings;
@@ -468,6 +469,16 @@ fn group_dissolve(group_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn flush_outbox(peer_id: String, ip: String, port: u16) -> Result<usize, String> {
+    tokio::task::spawn_blocking(move || transfer::flush_outbox(peer_id, ip, port))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn outbox_count() -> usize { transfer::outbox_count() }
+
+#[tauri::command]
 fn group_shares(group_id: String, peer_id: String) -> bool {
     groups::get(&group_id)
         .map(|g| g.members.iter().any(|m| m.id == peer_id))
@@ -534,6 +545,8 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let _ = APP.set(app.handle().clone());
+            // 首次启动生成长期密钥对
+            let _ = crypto::load_keys();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -590,6 +603,8 @@ pub fn run() {
             group_remove_member,
             group_dissolve,
             group_shares,
+            flush_outbox,
+            outbox_count,
             domain_info,
             domain_transfer,
             notification_granted,

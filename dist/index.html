@@ -50,6 +50,7 @@ body{
 .footBtn b{color:#07c160;font-weight:600}
 .footBtn:disabled{color:#bbb;cursor:not-allowed;background:#f2f2f2}
 .footBtn:disabled b{color:#ccc}
+.outboxBadge{font-size:11px;color:#b8860b;background:#fdf6e3;border:1px solid #f0e4c0;border-radius:4px;padding:3px 7px;white-space:nowrap;align-self:center}
 
 .main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg)}
 .chatHead{height:52px;flex:none;display:flex;align-items:center;justify-content:center;border-bottom:1px solid #dedede;background:#f7f7f7;position:relative}
@@ -216,6 +217,7 @@ body{
     <div class="sideFoot">
       <button class="footBtn" id="btnDiscover">发现设备 <b id="devCount">0</b></button>
       <button class="footBtn" id="btnNewGroup">新建群聊</button>
+      <span class="outboxBadge" id="outboxBadge" hidden></span>
     </div>
   </aside>
 
@@ -764,10 +766,30 @@ async function refreshAll(){
 
 async function pollPeers(){
   try{
-    const ps=await inv('peers');
-    S.online=ps||[];
+    const ps=await inv('peers')||[];
+    const prev=new Set(S.online.map(p=>p.id));
+    S.online=ps;
+    // 新上线的设备：补发离线消息
+    for(const p of ps){
+      if(prev.has(p.id)) continue;
+      try{
+        const n=await inv('flush_outbox',{peerId:p.id,ip:p.ip,port:p.port});
+        if(n>0) toast('已向 '+(p.nick||'对方')+' 补发 '+n+' 条离线消息');
+      }catch(e){}
+    }
     renderDevices(); renderConvs();
     refreshDomain();
+    updateOutboxBadge();
+  }catch(e){}
+}
+
+async function updateOutboxBadge(){
+  try{
+    const n=await inv('outbox_count');
+    const el=$('outboxBadge');
+    if(!n){ el.hidden=true; return; }
+    el.hidden=false;
+    el.textContent='待发送 '+n;
   }catch(e){}
 }
 
