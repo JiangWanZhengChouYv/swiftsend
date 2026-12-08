@@ -43,11 +43,40 @@ fn base_dir() -> PathBuf {
     let base = std::env::var("APPDATA")
         .or_else(|_| std::env::var("HOME"))
         .unwrap_or_else(|_| ".".to_string());
-    let name = match std::env::var("SWIFTSEND_INSTANCE").ok().filter(|s| !s.trim().is_empty()) {
-        Some(s) => format!(".swiftsend-{}", s.trim()),
+    let name = match instance_key() {
+        Some(k) => format!(".swiftsend-{}", k),
         None => ".swiftsend".to_string(),
     };
     PathBuf::from(base).join(name)
+}
+
+/// 实例标识：环境变量优先，否则从可执行文件路径推断。
+/// 复制一份 app/exe 并改名，即可得到数据完全隔离的独立实例。
+fn instance_key() -> Option<String> {
+    if let Ok(v) = std::env::var("SWIFTSEND_INSTANCE") {
+        let t = v.trim();
+        if !t.is_empty() { return Some(sanitize(t)); }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let s = exe.to_string_lossy();
+    // macOS: /Applications/NAME.app/Contents/MacOS/binary
+    if let Some(idx) = s.find(".app/Contents/MacOS/") {
+        let name = s[..idx].rsplit('/').next()?;
+        if name != "SWIFTSEND" { return Some(sanitize(name)); }
+        return None;
+    }
+    // Windows / Linux: 按可执行文件名区分
+    let name = exe.file_stem()?.to_string_lossy().to_string();
+    let lower = name.to_lowercase();
+    if lower != "swiftsend" { return Some(sanitize(&name)); }
+    None
+}
+
+/// 只保留安全字符，避免路径注入。
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect()
 }
 
 fn settings_path() -> PathBuf { base_dir().join("settings.json") }

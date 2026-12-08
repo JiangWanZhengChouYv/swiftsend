@@ -5,6 +5,7 @@ use crate::config::{group_ports, PORT_RANGES};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -79,13 +80,13 @@ pub fn start(
     _group: usize,
     port: u16,
     interval_ms: u64,
-) -> std::io::Result<(Arc<Mutex<DiscoveryState>>, Arc<Mutex<bool>>)> {
+) -> std::io::Result<(Arc<Mutex<DiscoveryState>>, Arc<AtomicBool>)> {
     let sock = UdpSocket::bind(("0.0.0.0", port))?;
     sock.set_broadcast(true)?;
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
 
     let state = Arc::new(Mutex::new(DiscoveryState::default()));
-    let stop = Arc::new(Mutex::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
 
     // 广播线程：每 1.5s 向所有网卡的广播地址发 HELLO。
     {
@@ -103,9 +104,17 @@ pub fn start(
             // 目标端口：10 组首端口 + 自己的端口，覆盖同机多实例与不同组的情况
             let mut targets: Vec<u16> = crate::config::PORT_RANGES.iter().map(|&(lo, _)| lo).collect();
             if !targets.contains(&port) { targets.push(port); }
-            while !*stop.lock().unwrap() {
+            while !stop.load(Ordering::Relaxed) {
+                let mut errs = 0;
+                let mut last = String::new();
                 for p in &targets {
-                    let _ = sock.send_to(&bytes, ("255.255.255.255", *p));
+                    if let Err(e) = sock.send_to(&bytes, ("255.255.255.255", *p)) {
+                        errs += 1;
+                        last = format!("port {}: {}", p, e);
+                    }
+                }
+                if errs > 0 {
+                    eprintln!("[broadcast] {}/{} 失败，最后错误 {}", errs, targets.len(), last);
                 }
                 // 定向广播地址，覆盖多网卡与跨网段
                 for b in ["192.168.0.255", "192.168.1.255", "192.168.6.255", "192.168.8.255", "192.168.9.255"] {
@@ -121,7 +130,7 @@ pub fn start(
         let state = Arc::clone(&state);
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
-            while !*stop.lock().unwrap() {
+            while !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_secs(2));
                 let mut s = state.lock().unwrap();
                 let t = now_ms();
@@ -136,7 +145,7 @@ pub fn start(
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
             let mut last_hello = Instant::now();
-            while !*stop.lock().unwrap() {
+            while !stop.load(Ordering::Relaxed) {
                 let mut buf = vec![0u8; 2048];
                 let (len, addr) = match sock.recv_from(&mut buf) {
                     Ok(v) => v,

@@ -5,10 +5,11 @@ mod transfer;
 
 use discovery::{DiscoveryState, Peer};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 static DISCOVERY: OnceLock<Arc<Mutex<DiscoveryState>>> = OnceLock::new();
-static STOP: OnceLock<Arc<Mutex<bool>>> = OnceLock::new();
+static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 static SELF: OnceLock<(String, String, usize, u16)> = OnceLock::new();
 
 #[derive(Debug, Serialize)]
@@ -94,8 +95,14 @@ fn trust_peer(peer_id: String, nick: String, ip: String, port: u16, trusted: boo
 
 #[tauri::command]
 async fn start_discovery(id: String, nick: String, group: usize, port: u16, interval_ms: Option<u64>) -> Result<(), String> {
+    // 幂等：相同配置已启动则直接返回，避免重复调用停掉广播线程
+    if let Some((_, _, g, p)) = SELF.get() {
+        if *g == group && *p == port {
+            return Ok(());
+        }
+    }
     if let Some(stop) = STOP.get() {
-        *stop.lock().map_err(|e| e.to_string())? = true;
+        stop.store(true, Ordering::Relaxed);
     }
     let (state, stop) = discovery::start(id.clone(), nick.clone(), group, port, interval_ms.unwrap_or(1500))
         .map_err(|e| format!("启动发现失败：{}", e))?;
@@ -108,7 +115,7 @@ async fn start_discovery(id: String, nick: String, group: usize, port: u16, inte
 #[tauri::command]
 fn stop_discovery() -> Result<(), String> {
     if let Some(stop) = STOP.get() {
-        *stop.lock().map_err(|e| e.to_string())? = true;
+        stop.store(true, Ordering::Relaxed);
     }
     Ok(())
 }

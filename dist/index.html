@@ -498,7 +498,9 @@ $('reqReject').onclick=()=>answerReq(false,false);
 $('reqOnce').onclick=()=>answerReq(true,false);
 $('reqAlways').onclick=()=>answerReq(true,true);
 
+let booted=false;
 async function boot(){
+  if(booted) return; booted=true;
   $('sideList').innerHTML='<div class="sideEmpty">正在初始化…</div>';
   $('devGrid').innerHTML='<div class="empty">正在初始化…</div>';
 
@@ -520,7 +522,7 @@ async function boot(){
 
   try{
     await inv('start_discovery',{id:S.deviceId,nick:S.nick,group:g.index,port:S.port,intervalMs:1500});
-  }catch(e){}
+  }catch(e){ toast('发现服务启动失败：'+String(e).replace(/^Error:\s*/,''),true); }
   let dir=S.saveDir;
   if(!dir){ try{ dir=await inv('download_dir'); }catch(e){ dir='downloads'; } S.saveDir=dir; }
   try{
