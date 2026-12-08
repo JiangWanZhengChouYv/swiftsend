@@ -311,19 +311,41 @@ fn set_active_peer(peer_id: String) {
 }
 
 /// 后台收到消息时直接发通知，不依赖前端轮询（窗口隐藏后前端定时器会被节流）。
+/// 诊断日志
+fn nlog(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true).append(true).open("/tmp/swiftchat-notify.log")
+    {
+        let _ = writeln!(f, "{} {}", settings::now_ms(), msg);
+    }
+}
+
+/// 窗口是否在前台，由 WindowEvent::Focused 维护（比 is_focused() 可靠）。
+static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(true);
+
 pub fn notify_background(peer_id: &str, title: &str, body: &str) {
-    let app = match APP.get() { Some(a) => a, None => return };
-    let focused = app
+    let app = match APP.get() { Some(a) => a, None => { nlog("APP 未初始化"); return } };
+    let focused = WINDOW_FOCUSED.load(Ordering::Relaxed);
+    let visible = app
         .get_webview_window("main")
-        .and_then(|w| w.is_focused().ok())
+        .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
     let active = ACTIVE_PEER.get()
         .and_then(|m| m.lock().ok().map(|g| g.clone()))
         .unwrap_or_default();
-    // 正在看这个会话且窗口在前台，不打扰
-    if focused && active == peer_id { return; }
+    nlog(&format!("收到消息 peer={} focused={} visible={} active={:?}", peer_id, focused, visible, active));
+
+    // 窗口在前台且正在看这个会话：只显示未读红点，不打扰
+    if focused && visible && active == peer_id {
+        nlog("跳过：正在查看该会话");
+        return;
+    }
     use tauri_plugin_notification::NotificationExt;
-    let _ = app.notification().builder().title(title).body(body).show();
+    match app.notification().builder().title(title).body(body).show() {
+        Ok(_) => nlog("已发送通知"),
+        Err(e) => nlog(&format!("通知发送失败: {}", e)),
+    }
 }
 
 /// 当前平台标识，供前端做平台相关提示。
@@ -356,6 +378,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // 维护窗口焦点状态，供通知判断使用
+            if let tauri::WindowEvent::Focused(f) = event {
+                WINDOW_FOCUSED.store(*f, Ordering::Relaxed);
+            }
             // macOS：点关闭只隐藏窗口，应用留在后台继续收消息
             #[cfg(target_os = "macos")]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -365,7 +391,7 @@ pub fn run() {
                 }
             }
             #[cfg(not(target_os = "macos"))]
-            let _ = (window, event);
+            let _ = window;
         })
         .invoke_handler(tauri::generate_handler![
             list_groups,

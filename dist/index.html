@@ -150,6 +150,26 @@ body{
 #ctxMenu button{display:block;width:100%;text-align:left;border:0;background:transparent;padding:8px 12px;font:inherit;font-size:13px;border-radius:4px;cursor:pointer;color:#333}
 #ctxMenu button:hover{background:#f2f2f2}
 #ctxMenu button.danger{color:var(--red)}
+
+/* 应用内消息提示 */
+#msgPop{
+  position:fixed;top:14px;right:14px;width:262px;background:#fff;border-radius:7px;
+  box-shadow:0 8px 28px rgba(0,0,0,.18);z-index:95;overflow:hidden;
+  transform:translateX(300px);opacity:0;transition:transform .22s ease,opacity .22s ease;
+}
+#msgPop.show{transform:translateX(0);opacity:1}
+#msgPop .mpHead{display:flex;align-items:center;gap:8px;padding:10px 11px 6px}
+#msgPop .mpAva{
+  width:22px;height:22px;border-radius:4px;background:#b9b9b9;color:#fff;flex:none;
+  display:grid;place-items:center;font-size:11px;font-weight:600;
+}
+#msgPop .mpName{flex:1;font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#msgPop .mpClose{border:0;background:transparent;color:#bbb;cursor:pointer;padding:2px;line-height:0;border-radius:3px}
+#msgPop .mpClose:hover{background:#f2f2f2;color:#666}
+#msgPop .mpBody{
+  padding:0 11px 11px 41px;font-size:12.5px;color:#555;line-height:1.5;
+  overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+}
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-thumb{background:#c8c8c8;border-radius:4px}
 ::-webkit-scrollbar-thumb:hover{background:#b0b0b0}
@@ -287,6 +307,20 @@ body{
 <div id="ctxMenu" hidden></div>
 <div id="toast"></div>
 
+<!-- 应用内消息提示（窗口在前台时用，macOS 前台不显示系统通知横幅） -->
+<div id="msgPop" hidden>
+  <div class="mpHead">
+    <span class="mpAva" id="mpAva">?</span>
+    <span class="mpName" id="mpName">—</span>
+    <button class="mpClose" id="mpClose" aria-label="关闭">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <path d="M6 6l12 12M18 6L6 18"/>
+      </svg>
+    </button>
+  </div>
+  <div class="mpBody" id="mpBody">—</div>
+</div>
+
 <script>
 (function(){
 'use strict';
@@ -338,6 +372,36 @@ function toast(msg,isErr){
 }
 
 const onlineOf=id=>S.online.find(p=>p.id===id)||null;
+
+/* 应用内消息提示：macOS 前台时系统通知不显示横幅，用这个补上 */
+let popTimer;
+function showMsgPop(peerId, nick, text){
+  const who=nick||(S.convs.find(c=>c.peer_id===peerId)||{}).nick||'新消息';
+  $('mpAva').textContent=initial(who);
+  $('mpName').textContent=who;
+  $('mpBody').textContent=text||'[文件]';
+  const pop=$('msgPop');
+  pop.hidden=false;
+  requestAnimationFrame(()=>pop.classList.add('show'));
+  clearTimeout(popTimer);
+  popTimer=setTimeout(()=>{
+    pop.classList.remove('show');
+    setTimeout(()=>{ pop.hidden=true; },240);
+  },4200);
+  pop.onclick=()=>{
+    pop.classList.remove('show');
+    setTimeout(()=>{ pop.hidden=true; },240);
+    const c=S.convs.find(x=>x.peer_id===peerId);
+    const on=onlineOf(peerId);
+    if(c) openChat({id:c.peer_id,nick:c.nick,ip:(on||{}).ip,port:(on||{}).port,trusted:true});
+  };
+}
+$('mpClose').onclick=e=>{
+  e.stopPropagation();
+  const pop=$('msgPop');
+  pop.classList.remove('show');
+  setTimeout(()=>{ pop.hidden=true; },240);
+};
 
 function renderConvs(){
   const box=$('convList');
@@ -584,6 +648,7 @@ async function refreshFeed(){
           /* 当前会话，无需红点 */
         }else{
           S.unread[m.peer_id]=(S.unread[m.peer_id]||0)+1;
+          if(document.hasFocus()) showMsgPop(m.peer_id, null, m.text);
         }
       }
       await refreshAll();
