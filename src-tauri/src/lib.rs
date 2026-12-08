@@ -369,6 +369,33 @@ fn open_privacy_settings() -> Result<(), String> {
     { Err("仅 macOS 支持".to_string()) }
 }
 
+/// 通知权限是否已授予。
+#[tauri::command]
+fn notification_granted(app: tauri::AppHandle) -> bool {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .permission_state()
+        .map(|s| matches!(s, tauri_plugin_notification::PermissionState::Granted))
+        .unwrap_or(false)
+}
+
+/// 请求通知权限；系统未弹过会弹授权框，已拒绝过则打开系统设置。
+#[tauri::command]
+fn request_notification(app: tauri::AppHandle) -> Result<bool, String> {
+    use tauri_plugin_notification::NotificationExt;
+    let state = app.notification().request_permission().map_err(|e| e.to_string())?;
+    let granted = matches!(state, tauri_plugin_notification::PermissionState::Granted);
+    if !granted {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open")
+                .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+                .spawn();
+        }
+    }
+    Ok(granted)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -421,6 +448,8 @@ pub fn run() {
             notify,
             platform,
             open_privacy_settings,
+            notification_granted,
+            request_notification,
             set_active_peer,
             clear_items,
         ])

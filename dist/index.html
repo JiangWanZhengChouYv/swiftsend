@@ -109,6 +109,10 @@ body{
   padding:3px;line-height:0;border-radius:3px;
 }
 .permClose:hover{background:rgba(0,0,0,.06)}
+.notifBar{background:#eef4fb;border-bottom-color:#d8e6f6;color:#2c5c8f}
+.notifBar .permBtn{border-color:#b8d0e8;color:#26557f}
+.notifBar .permBtn:hover{background:#f7fbff}
+.notifBar .permClose{color:#7fa3c4}
 
 .overlay{position:fixed;inset:0;background:rgba(0,0,0,.35);display:grid;place-items:center;z-index:60;padding:20px}
 .sheet{background:#fff;border-radius:8px;width:100%;max-width:420px;box-shadow:0 16px 48px rgba(0,0,0,.2);overflow:hidden}
@@ -206,6 +210,20 @@ body{
       <div class="permText">macOS 需要授权「本地网络」才能发现其他设备</div>
       <button class="permBtn" id="permOpen">打开设置</button>
       <button class="permClose" id="permClose" aria-label="关闭">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M6 6l12 12M18 6L6 18"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="permBar notifBar" id="notifBar" hidden>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="flex:none">
+        <path d="M18 8.5a6 6 0 0 0-12 0c0 6-2.2 7.5-2.2 7.5h16.4S18 14.5 18 8.5z"/>
+        <path d="M13.7 19.5a2 2 0 0 1-3.4 0"/>
+      </svg>
+      <div class="permText">未开启通知，收到消息时不会提醒</div>
+      <button class="permBtn" id="notifOpen">开启通知</button>
+      <button class="permClose" id="notifClose" aria-label="关闭">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
           <path d="M6 6l12 12M18 6L6 18"/>
         </svg>
@@ -776,6 +794,33 @@ async function maybeShowPermHint(){
   },8000);
 }
 
+async function maybeShowNotifHint(){
+  let os='';
+  try{ os=await inv('platform'); }catch(e){}
+  if(os!=='macos') return;                       // 仅 macOS
+  if(localStorage.getItem('sc.notifHintDismissed')==='1') return;
+  let granted=false;
+  try{ granted=await inv('notification_granted'); }catch(e){ return; }
+  if(granted) return;
+  setTimeout(()=>{ $('notifBar').hidden=false; },2500);
+}
+
+$('notifOpen').onclick=async()=>{
+  try{
+    const ok=await inv('request_notification');
+    if(ok){
+      $('notifBar').hidden=true;
+      toast('通知已开启');
+    }else{
+      toast('请在系统设置中允许 SwiftChat 通知');
+    }
+  }catch(e){ toast('无法开启通知',true); }
+};
+$('notifClose').onclick=()=>{
+  $('notifBar').hidden=true;
+  localStorage.setItem('sc.notifHintDismissed','1');
+};
+
 $('permOpen').onclick=async()=>{
   try{ await inv('open_privacy_settings'); }catch(e){ toast('无法打开系统设置',true); }
 };
@@ -824,6 +869,7 @@ async function boot(){
   setInterval(refreshAll,30000);   /* 30 秒兜底对账 */
 
   maybeShowPermHint();
+  maybeShowNotifHint();
 
   /* 窗口重新显示时立即刷新（后台期间定时器会被系统节流） */
   window.addEventListener('focus', ()=>{
