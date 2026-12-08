@@ -296,33 +296,51 @@ function renderHome(){
 /* ---------- 配对流程 ---------- */
 async function startPair(peer){
   S.pairPeer=peer;
+  S.pairing=true;
   $('pairName').textContent=peer.nick;
   $('pairCode').textContent='······';
   $('pairHint').textContent='正在连接对方设备…';
   $('pairCancel').hidden=true;
   $('pairModal').hidden=false;
   try{
-    const r=await inv('pair_request',{
+    /* 立即拿到配对码并显示，结果通过轮询获取 */
+    const code=await inv('pair_request',{
       peerIp:peer.ip, peerPort:peer.port, peerId:peer.id, peerNick:peer.nick
     });
-    if(r&&r.code) $('pairCode').textContent=r.code;
-    if(r&&r.ok){
-      $('pairHint').textContent='配对成功';
-      await refreshPeers();
-      $('pairModal').hidden=true;
-      const rec=S.peers.find(p=>p.id===peer.id)||{...peer,trusted:true};
-      openChat(rec);
-      toast('已与 '+peer.nick+' 配对');
-    }else{
-      $('pairHint').textContent='对方拒绝或未确认';
-      $('pairCancel').hidden=false;
-    }
+    if(code) $('pairCode').textContent=String(code);
+    $('pairHint').textContent='请在对方设备上确认相同配对码';
   }catch(e){
     $('pairHint').textContent=String(e).replace(/^Error:\s*/,'')||'配对失败';
     $('pairCancel').hidden=false;
+    S.pairing=false;
   }
 }
-$('pairCancel').onclick=()=>{ $('pairModal').hidden=true; S.pairPeer=null; };
+$('pairCancel').onclick=()=>{ $('pairModal').hidden=true; S.pairPeer=null; S.pairing=false; };
+
+/* 处理配对结果 */
+async function handlePairResults(){
+  let list=[];
+  try{ list=await inv('take_pair_results'); }catch(e){ return; }
+  if(!list||!list.length) return;
+  for(const r of list){
+    if(!S.pairPeer||S.pairPeer.id!==r.peer_id) continue;
+    S.pairing=false;
+    if(r.ok){
+      $('pairHint').textContent='配对成功';
+      await refreshPeers();
+      $('pairModal').hidden=true;
+      const rec=S.peers.find(p=>p.id===r.peer_id);
+      const target=rec||{...S.pairPeer,trusted:true};
+      S.pairPeer=null;
+      openChat(target);
+      toast('已与 '+(target.nick||'设备')+' 配对');
+    }else{
+      $('pairHint').textContent=r.error||'对方拒绝配对';
+      $('pairCancel').hidden=false;
+      S.pairPeer=null;
+    }
+  }
+}
 
 async function openChat(peer){
   S.activePeer=peer; S.picked=[]; $('pickedInfo').hidden=true;
@@ -482,6 +500,7 @@ async function refreshFeed(){
       }
     });
     showNextRequest();
+    await handlePairResults();
     if(S.activePeer) await syncHistory();
   }catch(e){}
   busyFeed=false;
@@ -550,11 +569,14 @@ $('msgInput').addEventListener('keydown',e=>{
 $('msgInput').addEventListener('input',e=>{
   const t=e.target; t.style.height='40px'; t.style.height=Math.min(120,t.scrollHeight)+'px';
 });
-$('btnPickFiles').onclick=()=>$('fileInput').click();
-$('fileInput').onchange=e=>{
-  S.picked=[...e.target.files].map(f=>f.path).filter(Boolean);
-  $('pickedInfo').hidden=!S.picked.length;
-  $('pickedInfo').textContent=S.picked.length?('已选 '+S.picked.length+' 个文件'):'';
+$('btnPickFiles').onclick=async()=>{
+  try{
+    const paths=await inv('pick_files');
+    if(!paths||!paths.length) return;
+    S.picked=paths;
+    $('pickedInfo').hidden=false;
+    $('pickedInfo').textContent='已选 '+paths.length+' 个文件';
+  }catch(e){ toast('选择文件失败',true); }
 };
 
 $('reqReject').onclick=()=>answerReq(false,false);

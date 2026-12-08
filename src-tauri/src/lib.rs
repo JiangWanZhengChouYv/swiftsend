@@ -162,7 +162,7 @@ fn start_receive(port: u16, save_dir: String, nick: String, device_id: String) -
 
 #[tauri::command]
 async fn pair_request(peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String)
-    -> Result<serde_json::Value, String>
+    -> Result<String, String>
 {
     tokio::task::spawn_blocking(move || transfer::pair_request(peer_ip, peer_port, peer_id, peer_nick))
         .await
@@ -185,6 +185,7 @@ struct Feed {
     items: Vec<transfer::Item>,
     pending: Vec<transfer::Pending>,
     inbox: Vec<transfer::ChatMsg>,
+    pair_results: Vec<transfer::PairResult>,
 }
 
 #[tauri::command]
@@ -192,9 +193,26 @@ fn feed() -> Feed {
     let s = transfer::state();
     let g = match s.lock() {
         Ok(v) => v,
-        Err(_) => return Feed { items: Vec::new(), pending: Vec::new(), inbox: Vec::new() },
+        Err(_) => return Feed {
+            items: Vec::new(), pending: Vec::new(), inbox: Vec::new(), pair_results: Vec::new()
+        },
     };
-    Feed { items: g.items.clone(), pending: g.pending.clone(), inbox: g.inbox.clone() }
+    Feed {
+        items: g.items.clone(),
+        pending: g.pending.clone(),
+        inbox: g.inbox.clone(),
+        pair_results: g.pair_results.clone(),
+    }
+}
+
+/// 取走配对结果（消费型，避免重复处理）。
+#[tauri::command]
+fn take_pair_results() -> Vec<transfer::PairResult> {
+    let s = transfer::state();
+    let mut g = match s.lock() { Ok(v) => v, Err(_) => return Vec::new() };
+    let out = g.pair_results.clone();
+    g.pair_results.clear();
+    out
 }
 
 #[tauri::command]
@@ -219,8 +237,28 @@ fn clear_items() -> Result<(), String> {
     Ok(())
 }
 
+/// 打开系统文件选择器，返回真实路径（WebView 的 File 对象拿不到路径）。
+#[tauri::command]
+async fn pick_files(app: tauri::AppHandle) -> Vec<String> {
+    use tauri_plugin_dialog::DialogExt;
+    tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("所有文件", &["*"])
+            .blocking_pick_files()
+            .map(|list| list.into_iter()
+                .filter_map(|f| f.into_path().ok())
+                .map(|p| p.to_string_lossy().to_string())
+                .collect())
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             list_groups,
             pick_group,
@@ -239,8 +277,10 @@ pub fn run() {
             start_receive,
             pair_request,
             send_files,
+            pick_files,
             respond_request,
             feed,
+            take_pair_results,
             take_inbox,
             chat_history,
             clear_items,

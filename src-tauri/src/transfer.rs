@@ -44,11 +44,21 @@ pub struct ChatMsg {
     pub ts: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairResult {
+    pub peer_id: String,
+    pub peer_nick: String,
+    pub ok: bool,
+    pub code: String,
+    pub error: String,
+}
+
 pub struct Inner {
     pub items: Vec<Item>,
     pub pending: Vec<Pending>,
     pub inbox: Vec<ChatMsg>,
     pub decisions: VecDeque<(String, bool, bool)>,
+    pub pair_results: Vec<PairResult>,
     pub save_dir: String,
     pub nick: String,
     pub device_id: String,
@@ -63,6 +73,7 @@ fn shared() -> &'static Shared {
         pending: Vec::new(),
         inbox: Vec::new(),
         decisions: VecDeque::new(),
+        pair_results: Vec::new(),
         save_dir: String::new(),
         nick: String::new(),
         device_id: String::new(),
@@ -263,36 +274,62 @@ fn handle_incoming(mut stream: TcpStream) {
     }
 }
 
-/// 发起配对：生成配对码，等待对方同意。
+/// 发起配对：立即返回配对码，结果通过 pair_results 异步通知前端。
 pub fn pair_request(peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String)
-    -> Result<serde_json::Value, String>
+    -> Result<String, String>
 {
-    let mut stream = TcpStream::connect((peer_ip.clone(), peer_port))
-        .map_err(|e| format!("连接失败：{}", e))?;
-    stream.set_nodelay(true).ok();
-    stream.set_read_timeout(Some(Duration::from_secs(70))).ok();
-
     let (my_id, my_nick) = {
         let g = shared().lock().map_err(|e| e.to_string())?;
         (g.device_id.clone(), g.nick.clone())
     };
     let code = gen_code();
+    let code2 = code.clone();
+    std::thread::spawn(move || {
+        let (ok, err) = do_pair(&peer_ip, peer_port, &peer_id, &peer_nick, &my_id, &my_nick, &code2);
+        if ok {
+            mark_trusted(&peer_id, &peer_nick, &peer_ip, peer_port);
+        }
+        if let Ok(mut g) = shared().lock() {
+            g.pair_results.push(PairResult {
+                peer_id: peer_id.clone(),
+                peer_nick: peer_nick.clone(),
+                ok,
+                code: code2.clone(),
+                error: err,
+            });
+        }
+    });
+    Ok(code)
+}
+
+/// 实际执行配对握手，返回 (是否成功, 错误信息)。
+fn do_pair(peer_ip: &str, peer_port: u16, _peer_id: &str, _peer_nick: &str,
+           my_id: &str, my_nick: &str, code: &str) -> (bool, String) {
+    let mut stream = match TcpStream::connect((peer_ip, peer_port)) {
+        Ok(s) => s,
+        Err(e) => return (false, format!("连接失败：{}", e)),
+    };
+    stream.set_nodelay(true).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(75))).ok();
+
     let hello = serde_json::json!({
         "t": "pair", "id": my_id, "nick": my_nick, "code": code
     });
-    stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
+    if stream.write_all(format!("{}\n", hello).as_bytes()).is_err() {
+        return (false, "发送失败".to_string());
+    }
     let _ = stream.flush();
 
-    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut reader = BufReader::new(match stream.try_clone() { Ok(v) => v, Err(_) => return (false, "连接异常".into()) });
     let mut resp = String::new();
     if reader.read_line(&mut resp).unwrap_or(0) == 0 {
-        return Err("对方未响应".to_string());
+        return (false, "对方未响应".to_string());
     }
-    let ok = resp.contains("\"ok\":true");
-    if ok {
-        mark_trusted(&peer_id, &peer_nick, &peer_ip, peer_port);
+    if resp.contains("\"ok\":true") {
+        (true, String::new())
+    } else {
+        (false, "对方拒绝配对".to_string())
     }
-    Ok(serde_json::json!({"ok": ok, "code": code}))
 }
 
 /// 发送消息/文件：立即返回，实际传输在后台线程。
