@@ -267,6 +267,8 @@ fn handle_incoming(mut stream: TcpStream) {
                     "id": new_id(), "peer_id": peer_id, "dir": "in", "type": "msg",
                     "text": text, "ts": settings::now_ms()
                 })]);
+                // 后台直接发通知，不依赖前端轮询
+                crate::notify_background(&peer_id, &peer_nick, &text);
             }
             "bye" => break,
             _ => {}

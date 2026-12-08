@@ -7,6 +7,7 @@ use discovery::{DiscoveryState, Peer};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use tauri::Manager;
 
 static DISCOVERY: OnceLock<Arc<Mutex<DiscoveryState>>> = OnceLock::new();
 static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
@@ -297,6 +298,34 @@ fn notify(app: tauri::AppHandle, title: String, body: String) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
+/// 全局 AppHandle，供后台线程发通知使用。
+static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+/// 当前打开的会话，避免给正在看的会话发通知。
+static ACTIVE_PEER: OnceLock<Mutex<String>> = OnceLock::new();
+
+#[tauri::command]
+fn set_active_peer(peer_id: String) {
+    let m = ACTIVE_PEER.get_or_init(|| Mutex::new(String::new()));
+    if let Ok(mut g) = m.lock() { *g = peer_id; }
+}
+
+/// 后台收到消息时直接发通知，不依赖前端轮询（窗口隐藏后前端定时器会被节流）。
+pub fn notify_background(peer_id: &str, title: &str, body: &str) {
+    let app = match APP.get() { Some(a) => a, None => return };
+    let focused = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    let active = ACTIVE_PEER.get()
+        .and_then(|m| m.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    // 正在看这个会话且窗口在前台，不打扰
+    if focused && active == peer_id { return; }
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
 /// 当前平台标识，供前端做平台相关提示。
 #[tauri::command]
 fn platform() -> String {
@@ -322,6 +351,20 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let _ = APP.set(app.handle().clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // macOS：点关闭只隐藏窗口，应用留在后台继续收消息
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (window, event);
+        })
         .invoke_handler(tauri::generate_handler![
             list_groups,
             pick_group,
@@ -350,8 +393,21 @@ pub fn run() {
             notify,
             platform,
             open_privacy_settings,
+            set_active_peer,
             clear_items,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app_handle, _event| {
+            // macOS：点击 Dock 图标重新显示窗口
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                if let Some(w) = _app_handle.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (_app_handle, _event);
+        });
 }

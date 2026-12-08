@@ -368,6 +368,7 @@ async function openChat(peer){
   $('blankView').hidden=true;
   $('chatView').hidden=false;
   $('chatName').textContent=peer.nick||'未命名设备';
+  try{ inv('set_active_peer',{peerId:peer.id}); }catch(e){}
   renderConvs();
   try{ S.msgs=await inv('chat_history',{peerId:peer.id}); }catch(e){ S.msgs=[]; }
   renderMsgs();
@@ -376,6 +377,7 @@ async function openChat(peer){
 
 function closeChat(){
   S.activePeer=null;
+  try{ inv('set_active_peer',{peerId:''}); }catch(e){}
   $('chatView').hidden=true;
   $('blankView').hidden=false;
   renderConvs();
@@ -581,10 +583,6 @@ async function refreshFeed(){
           /* 当前会话，无需红点 */
         }else{
           S.unread[m.peer_id]=(S.unread[m.peer_id]||0)+1;
-          if(!document.hasFocus()){
-            const who=(S.convs.find(c=>c.peer_id===m.peer_id)||{}).nick||'新消息';
-            inv('notify',{title:who,body:m.text||'[文件]'}).catch(()=>{});
-          }
         }
       }
       await refreshAll();
@@ -760,6 +758,11 @@ async function boot(){
   setInterval(refreshAll,30000);   /* 30 秒兜底对账 */
 
   maybeShowPermHint();
+
+  /* 窗口重新显示时立即刷新（后台期间定时器会被系统节流） */
+  window.addEventListener('focus', ()=>{
+    pollPeers(); refreshFeed(); refreshAll();
+  });
 }
 
 boot();
