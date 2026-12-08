@@ -55,6 +55,11 @@ body{
 .chatHead .t{font-size:14.5px;font-weight:600}
 .chatHead .back{position:absolute;left:12px;border:0;background:transparent;color:#444;cursor:pointer;padding:4px 6px;display:inline-flex;align-items:center;line-height:0;border-radius:4px}
 .chatHead .back:hover{background:#ececec}
+.chatHead .chatAdd{
+  position:absolute;right:12px;border:0;background:transparent;color:#444;cursor:pointer;
+  padding:4px 6px;display:inline-flex;align-items:center;line-height:0;border-radius:4px;
+}
+.chatHead .chatAdd:hover{background:#ececec}
 
 .msgs{flex:1;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:3px}
 .dayDiv{text-align:center;font-size:11.5px;color:#b2b2b2;margin:14px 0 10px}
@@ -257,6 +262,11 @@ body{
           </svg>
         </button>
         <div class="t" id="chatName" style="cursor:pointer">—</div>
+        <button class="chatAdd" id="btnChatAdd" hidden title="邀请成员" aria-label="邀请成员">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
+        </button>
       </div>
       <div class="msgs" id="msgs"></div>
       <div class="composer">
@@ -322,7 +332,10 @@ body{
   <div class="sheet">
     <div class="hd" id="memTitle">群成员</div>
     <div class="bd" id="memList" style="max-height:340px;overflow-y:auto"></div>
-    <div class="ft"><button id="memClose">关闭</button></div>
+    <div class="ft" id="memFoot">
+      <button id="memClose">关闭</button>
+      <button class="primary" id="memInvite" hidden>邀请成员</button>
+    </div>
   </div>
 </div>
 
@@ -541,6 +554,7 @@ async function openChat(peer){
   $('blankView').hidden=true;
   $('chatView').hidden=false;
   $('chatName').textContent=peer.nick||'未命名设备';
+  $('btnChatAdd').hidden=true;
   try{ inv('set_active_peer',{peerId:peer.id}); }catch(e){}
   renderConvs();
   try{ S.msgs=await inv('chat_history',{peerId:peer.id}); }catch(e){ S.msgs=[]; }
@@ -871,6 +885,7 @@ async function openGroup(gid){
   $('chatView').hidden=false;
   $('chatName').innerHTML=esc(g.name)+' <span style="font-weight:400;color:#999;font-size:12px">('+g.members.length+')</span>';
   renderConvs();
+  $('btnChatAdd').hidden = !(g.owner_id===S.deviceId);
   try{ S.groupMsgs=await inv('group_history',{groupId:gid}); }catch(e){ S.groupMsgs=[]; }
   renderGroupMsgs();
   // 向群主补齐离线期间的消息
@@ -969,13 +984,16 @@ function openMembers(){
     }
     box.appendChild(row);
   });
+  $('memInvite').hidden=!isOwner;
+  $('memInvite').onclick=()=>{ $('membersModal').hidden=true; openInvite(); };
   $('membersModal').hidden=false;
 }
 
 /* 邀请成员 */
 async function openInvite(){
   const g=S.activeGroup;
-  if(!g||g.owner_id!==S.deviceId){ toast('只有群主可以邀请',true); return; }
+  if(!g){ toast('请先打开一个群聊',true); return; }
+  if(g.owner_id!==S.deviceId){ toast('只有群主可以邀请',true); return; }
   const inGroup=new Set(g.members.map(m=>m.id));
   const list=S.online.filter(p=>!inGroup.has(p.id));
   $('memTitle').textContent='邀请加入 '+g.name;
@@ -1126,6 +1144,7 @@ $('btnDiscover').onclick=()=>{ renderDevices(); $('discoverModal').hidden=false;
 $('discoverClose').onclick=()=>{ $('discoverModal').hidden=true; };
 $('btnBack').onclick=closeChat;
 $('chatName').onclick=()=>{ if(S.activeGroup) openMembers(); };
+$('btnChatAdd').onclick=()=>{ if(S.activeGroup) openInvite(); };
 $('btnSend').onclick=doSend;
 $('msgInput').addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); doSend(); }
