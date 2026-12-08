@@ -30,9 +30,10 @@ pub struct Pending {
     pub peer_nick: String,
     pub ip: String,
     pub code: String,
-    pub kind: String, // "pair" 或 "send"
+    pub kind: String, // "pair" | "send" | "group"
     pub files: Vec<String>,
     pub preview: String,
+    pub group_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,6 +166,15 @@ fn handle_incoming(mut stream: TcpStream) {
     // ---------- 配对请求 ----------
     if kind == "pair" {
         if peer_id.is_empty() { return; }
+        // 私聊限制：设了「仅群成员可私聊」且对方不在任何共同群，则拒绝
+        let my_groups = crate::groups::load_groups();
+        let has_restrict = my_groups.iter().any(|g| g.restrict_dm);
+        let in_any = my_groups.iter().any(|g| g.members.iter().any(|m| m.id == peer_id));
+        if has_restrict && !in_any {
+            let _ = stream.write_all(b"{\"ok\":false,\"reason\":\"restrict_dm\"}\n");
+            let _ = stream.flush();
+            return;
+        }
         if is_trusted(&peer_id) {
             let _ = stream.write_all(b"{\"ok\":true,\"already\":true}\n");
             let _ = stream.flush();
@@ -184,6 +194,7 @@ fn handle_incoming(mut stream: TcpStream) {
                 kind: "pair".into(),
                 files: Vec::new(),
                 preview: String::new(),
+                group_name: String::new(),
             });
         }
         match wait_decision(&key) {
@@ -196,6 +207,43 @@ fn handle_incoming(mut stream: TcpStream) {
                 let _ = stream.write_all(b"{\"ok\":false}\n");
                 let _ = stream.flush();
             }
+        }
+        return;
+    }
+
+    // ---------- 群邀请 ----------
+    if kind == "group_invite" {
+        if peer_id.is_empty() { return; }
+        let gid = head["group"]["id"].as_str().unwrap_or("").to_string();
+        let gname = head["group"]["name"].as_str().unwrap_or("群聊").to_string();
+        if gid.is_empty() { return; }
+        let key = new_id();
+        {
+            let sh = shared();
+            let mut g = match sh.lock() { Ok(v) => v, Err(_) => return };
+            g.pending.push(Pending {
+                key: key.clone(),
+                peer_id: peer_id.clone(),
+                peer_nick: peer_nick.clone(),
+                ip: peer_ip.clone(),
+                code: gid.clone(),
+                kind: "group".into(),
+                files: Vec::new(),
+                preview: String::new(),
+                group_name: gname,
+            });
+        }
+        match wait_decision(&key) {
+            Some(true) => {
+                // 保存群信息并建立信任
+                if let Ok(grp) = serde_json::from_value::<crate::groups::Group>(head["group"].clone()) {
+                    let _ = crate::groups::upsert(grp);
+                }
+                mark_trusted(&peer_id, &peer_nick, &peer_ip, 0);
+                let _ = stream.write_all(b"{\"ok\":true}\n");
+                let _ = stream.flush();
+            }
+            _ => { let _ = stream.write_all(b"{\"ok\":false}\n"); let _ = stream.flush(); }
         }
         return;
     }
@@ -269,6 +317,57 @@ fn handle_incoming(mut stream: TcpStream) {
                 })]);
                 // 后台直接发通知，不依赖前端轮询
                 crate::notify_background(&peer_id, &peer_nick, &text);
+            }
+            "group_msg" => {
+                let gid = v["group_id"].as_str().unwrap_or("").to_string();
+                let from_id = v["from_id"].as_str().unwrap_or(&peer_id).to_string();
+                let from_nick = v["from_nick"].as_str().unwrap_or("").to_string();
+                let text = v["text"].as_str().unwrap_or("").to_string();
+                let ts = v["ts"].as_u64().unwrap_or_else(settings::now_ms);
+                if gid.is_empty() || text.is_empty() { continue; }
+
+                let _ = settings::append_chat(&gid, vec![serde_json::json!({
+                    "id": new_id(), "peer_id": gid, "dir": "in", "type": "msg",
+                    "text": text, "ts": ts, "from_id": from_id, "from_nick": from_nick
+                })]);
+
+                // 我是群主：转发给其他成员
+                if let Some(grp) = crate::groups::get(&gid) {
+                    if grp.owner_id == shared().lock().map(|g| g.device_id.clone()).unwrap_or_default() {
+                        for m in grp.members.iter().filter(|m| m.id != from_id && m.id != grp.owner_id) {
+                            if m.ip.is_empty() { continue; }
+                            let _ = forward_group_msg(&m.ip, m.port, &gid, &from_id, &from_nick, &text, ts);
+                        }
+                    }
+                }
+                // 通知
+                crate::notify_background(&gid, &from_nick, &text);
+            }
+            "group_sync" => {
+                let gid = v["group_id"].as_str().unwrap_or("").to_string();
+                let since = v["since"].as_u64().unwrap_or(0);
+                if gid.is_empty() { continue; }
+                let my_id = shared().lock().map(|g| g.device_id.clone()).unwrap_or_default();
+                let grp = match crate::groups::get(&gid) { Some(g) => g, None => continue };
+                if grp.owner_id != my_id { continue; }
+                // 把 since 之后的群消息逐条推回
+                let hist = settings::load_chat(&gid);
+                for m in hist.iter() {
+                    let ts = m["ts"].as_u64().unwrap_or(0);
+                    if ts <= since { continue; }
+                    if m["type"].as_str() != Some("msg") { continue; }
+                    let frame = serde_json::json!({
+                        "t": "group_msg",
+                        "group_id": gid,
+                        "from_id": m["from_id"].as_str().unwrap_or(""),
+                        "from_nick": m["from_nick"].as_str().unwrap_or(""),
+                        "text": m["text"].as_str().unwrap_or(""),
+                        "ts": ts,
+                        "replay": true
+                    });
+                    if stream.write_all(format!("{}\n", frame).as_bytes()).is_err() { break; }
+                }
+                let _ = stream.flush();
             }
             "bye" => break,
             _ => {}
@@ -458,4 +557,149 @@ pub fn decide(key: String, accept: bool, remember: bool) -> Result<(), String> {
     let mut g = sh.lock().map_err(|e| e.to_string())?;
     g.decisions.push_back((key, accept, remember));
     Ok(())
+}
+
+// ==================== 群组操作 ====================
+
+/// 向某成员转发一条群消息（群主中继）。
+fn forward_group_msg(ip: &str, port: u16, gid: &str, from_id: &str, from_nick: &str, text: &str, ts: u64) -> Result<(), String> {
+    if ip.is_empty() || port == 0 { return Err("成员地址缺失".into()); }
+    let mut stream = TcpStream::connect((ip, port)).map_err(|e| e.to_string())?;
+    stream.set_nodelay(true).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    let (my_id, my_nick) = {
+        let g = shared().lock().map_err(|e| e.to_string())?;
+        (g.device_id.clone(), g.nick.clone())
+    };
+    let hello = serde_json::json!({"t":"send","id":my_id,"nick":my_nick,"files":[]});
+    stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut resp = String::new();
+    let _ = reader.read_line(&mut resp);
+    let frame = serde_json::json!({
+        "t":"group_msg","group_id":gid,"from_id":from_id,"from_nick":from_nick,"text":text,"ts":ts
+    });
+    stream.write_all(format!("{}\n", frame).as_bytes()).map_err(|e| e.to_string())?;
+    let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
+    let _ = stream.flush();
+    Ok(())
+}
+
+/// 发送群消息：本地落盘，再交给群主（或群主自己转发）。
+pub fn send_group_msg(group_id: String, text: String) -> Result<(), String> {
+    let grp = crate::groups::get(&group_id).ok_or("群不存在")?;
+    let (my_id, my_nick) = {
+        let g = shared().lock().map_err(|e| e.to_string())?;
+        (g.device_id.clone(), g.nick.clone())
+    };
+    let ts = settings::now_ms();
+    let _ = settings::append_chat(&group_id, vec![serde_json::json!({
+        "id": new_id(), "peer_id": group_id, "dir": "out", "type": "msg",
+        "text": text, "ts": ts, "from_id": my_id, "from_nick": my_nick
+    })]);
+
+    let is_owner = grp.owner_id == my_id;
+    if is_owner {
+        // 群主直接转发给所有其他成员
+        for m in grp.members.iter().filter(|m| m.id != my_id) {
+            let _ = forward_group_msg(&m.ip, m.port, &group_id, &my_id, &my_nick, &text, ts);
+        }
+        return Ok(());
+    }
+
+    // 成员：发给群主
+    let owner = grp.members.iter().find(|m| m.id == grp.owner_id).ok_or("群主信息缺失")?;
+    forward_group_msg(&owner.ip, owner.port, &group_id, &my_id, &my_nick, &text, ts)
+}
+
+/// 邀请某设备加入群。
+pub fn invite_to_group(group_id: String, ip: String, port: u16) -> Result<serde_json::Value, String> {
+    let grp = crate::groups::get(&group_id).ok_or("群不存在")?;
+    let (my_id, my_nick) = {
+        let g = shared().lock().map_err(|e| e.to_string())?;
+        (g.device_id.clone(), g.nick.clone())
+    };
+    let mut stream = TcpStream::connect((ip.as_str(), port)).map_err(|e| format!("连接失败：{}", e))?;
+    stream.set_nodelay(true).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(70))).ok();
+    let hello = serde_json::json!({
+        "t":"group_invite","id":my_id,"nick":my_nick,"group":grp
+    });
+    stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
+    let _ = stream.flush();
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut resp = String::new();
+    if reader.read_line(&mut resp).unwrap_or(0) == 0 {
+        return Err("对方未响应".into());
+    }
+    Ok(serde_json::json!({"ok": resp.contains("\"ok\":true")}))
+}
+
+/// 群主把成员信息同步进群（加入成功后调用）。
+pub fn add_group_member(group_id: String, id: String, nick: String, ip: String, port: u16) -> Result<(), String> {
+    crate::groups::add_member(&group_id, crate::groups::Member {
+        id, nick, ip, port, role: "member".into(), last_seen: settings::now_ms(),
+    })?;
+    Ok(())
+}
+
+/// 成员上线后向群主拉取缺失的群消息。
+pub fn sync_group(group_id: String) -> Result<usize, String> {
+    let grp = crate::groups::get(&group_id).ok_or("群不存在")?;
+    let (my_id, my_nick) = {
+        let g = shared().lock().map_err(|e| e.to_string())?;
+        (g.device_id.clone(), g.nick.clone())
+    };
+    if grp.owner_id == my_id { return Ok(0); }
+    let owner = grp.members.iter().find(|m| m.id == grp.owner_id).ok_or("群主信息缺失")?;
+    if owner.ip.is_empty() || owner.port == 0 { return Err("群主地址缺失".into()); }
+
+    let hist = settings::load_chat(&group_id);
+    let since = hist.last().and_then(|m| m["ts"].as_u64()).unwrap_or(0);
+
+    let mut stream = TcpStream::connect((owner.ip.as_str(), owner.port))
+        .map_err(|e| format!("连接群主失败：{}", e))?;
+    stream.set_nodelay(true).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+
+    let hello = serde_json::json!({"t":"send","id":my_id,"nick":my_nick,"files":[]});
+    stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut resp = String::new();
+    let _ = reader.read_line(&mut resp);
+
+    let req = serde_json::json!({"t":"group_sync","group_id":group_id,"since":since});
+    stream.write_all(format!("{}\n", req).as_bytes()).map_err(|e| e.to_string())?;
+    let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
+    let _ = stream.flush();
+
+    let mut count = 0usize;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let v: serde_json::Value = match serde_json::from_str(line.trim()) {
+            Ok(v) => v,
+            Err(_) => break,
+        };
+        if v["t"].as_str() != Some("group_msg") { continue; }
+        let ts = v["ts"].as_u64().unwrap_or(0);
+        let text = v["text"].as_str().unwrap_or("");
+        if text.is_empty() { continue; }
+        // 去重：同 ts + 同内容已存在则跳过
+        let exists = settings::load_chat(&group_id).iter().any(|m| {
+            m["ts"].as_u64() == Some(ts) && m["text"].as_str() == Some(text)
+        });
+        if exists { continue; }
+        let _ = settings::append_chat(&group_id, vec![serde_json::json!({
+            "id": new_id(), "peer_id": group_id, "dir": "in", "type": "msg",
+            "text": text, "ts": ts,
+            "from_id": v["from_id"].as_str().unwrap_or(""),
+            "from_nick": v["from_nick"].as_str().unwrap_or("")
+        })]);
+        count += 1;
+    }
+    Ok(count)
 }

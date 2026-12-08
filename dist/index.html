@@ -147,6 +147,15 @@ body{
 .devRow .nm{font-size:13.5px}
 .devRow .ip{font-size:11px;color:var(--sub);font-family:ui-monospace,Menlo,monospace}
 .devRow .go{font-size:12px;color:#07c160}
+.memRow{display:flex;align-items:center;gap:10px;padding:9px 2px;border-bottom:1px solid #f2f2f2}
+.memRow:last-child{border-bottom:0}
+.memRow .ava{width:32px;height:32px;border-radius:4px;background:#c2c2c2;color:#fff;display:grid;place-items:center;font-size:13px;font-weight:600;flex:none}
+.memRow .nm{flex:1;font-size:13.5px}
+.memRow .role{font-size:11px;color:#999;background:#f2f2f2;padding:2px 6px;border-radius:3px}
+.memRow .kick{border:0;background:transparent;color:#fa5151;font-size:12px;cursor:pointer;padding:4px 6px;border-radius:3px}
+.memRow .kick:hover{background:#fff0f0}
+.groupBadge{font-size:10.5px;color:#fff;background:#7a8b9c;padding:1px 5px;border-radius:3px;margin-left:5px;vertical-align:1px}
+.msgRow .fromName{font-size:11px;color:#999;margin-bottom:3px;padding-left:2px}
 
 #toast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%) translateY(10px);background:rgba(0,0,0,.78);color:#fff;padding:9px 16px;border-radius:5px;font-size:13px;opacity:0;pointer-events:none;transition:.2s;z-index:99}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -198,6 +207,7 @@ body{
     <div class="convList" id="convList"></div>
     <div class="sideFoot">
       <button class="footBtn" id="btnDiscover">发现设备 <b id="devCount">0</b></button>
+      <button class="footBtn" id="btnNewGroup">新建群聊</button>
     </div>
   </aside>
 
@@ -244,7 +254,7 @@ body{
             <path d="M15 5l-7 7 7 7"/>
           </svg>
         </button>
-        <div class="t" id="chatName">—</div>
+        <div class="t" id="chatName" style="cursor:pointer">—</div>
       </div>
       <div class="msgs" id="msgs"></div>
       <div class="composer">
@@ -263,6 +273,42 @@ body{
       </div>
     </section>
   </main>
+</div>
+
+<div class="overlay" id="groupModal" hidden>
+  <div class="sheet">
+    <div class="hd">新建群聊</div>
+    <div class="bd">
+      <div class="field"><label>群名称</label><input id="gName" type="text" maxlength="20" placeholder="例如 项目讨论"></div>
+      <div class="field"><label>谁能加入</label>
+        <select id="gVis">
+          <option value="invite">仅邀请（推荐）</option>
+          <option value="public">公开（同网可见可申请）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>私聊限制</label>
+        <select id="gDm">
+          <option value="1">仅群成员之间可私聊</option>
+          <option value="0">不限制</option>
+        </select>
+        <div class="hint">开启后，非群成员无法与你建立私聊</div>
+      </div>
+    </div>
+    <div class="ft">
+      <button id="gCancel">取消</button>
+      <button class="primary" id="gCreate">创建</button>
+    </div>
+  </div>
+</div>
+
+<!-- 群成员 -->
+<div class="overlay" id="membersModal" hidden>
+  <div class="sheet">
+    <div class="hd" id="memTitle">群成员</div>
+    <div class="bd" id="memList" style="max-height:340px;overflow-y:auto"></div>
+    <div class="ft"><button id="memClose">关闭</button></div>
+  </div>
 </div>
 
 <div class="overlay" id="discoverModal" hidden>
@@ -347,7 +393,8 @@ const inv=(cmd,args)=>{const api=window.__TAURI_INTERNALS__||window.__TAURI__;re
 
 const S={
   deviceId:'', nick:'', group:0, port:0, saveDir:'',
-  peers:[], online:[], convs:[],
+  peers:[], online:[], convs:[], groups:[],
+  activeGroup:null, groupMsgs:[],
   activePeer:null, msgs:[], picked:[],
   unread:{}, reqQueue:[], curReq:null, pairPeer:null,
   transferIndex:{}
@@ -423,12 +470,41 @@ $('mpClose').onclick=e=>{
 
 function renderConvs(){
   const box=$('convList');
-  if(!S.convs.length){
-    box.innerHTML='<div class="sideEmpty">还没有会话<br>点下方「发现设备」开始</div>';
+  const items=[
+    ...S.convs.map(c=>({kind:'dm',id:c.peer_id,nick:c.nick,last:c.last_text,ts:c.last_ts})),
+    ...S.groups.map(g=>({kind:'group',id:g.id,nick:g.name,last:'',ts:g.created_at}))
+  ];
+  if(!items.length){
+    box.innerHTML='<div class="sideEmpty">还没有会话<br>点下方「发现设备」或「新建群聊」开始</div>';
     return;
   }
+  items.sort((a,b)=>(b.ts||0)-(a.ts||0));
   box.innerHTML='';
-  S.convs.forEach(c=>{
+  items.forEach(it=>{
+    if(it.kind==='group'){ renderGroupRow(box,it); return; }
+    const c={peer_id:it.id,nick:it.nick,last_text:it.last,last_ts:it.ts};
+    renderDmRow(box,c);
+  });
+}
+
+function renderGroupRow(box,it){
+  const g=S.groups.find(x=>x.id===it.id)||{};
+  const un=S.unread[it.id]||0;
+  const el=document.createElement('div');
+  el.className='conv'+(S.activeGroup&&S.activeGroup.id===it.id?' active':'');
+  el.innerHTML=
+    '<div class="ava" style="background:#8a9aab">'+esc(initial(it.nick))+'</div>'+
+    '<div class="mid"><div class="top"><span class="nm">'+esc(it.nick)+
+    '<span class="groupBadge">'+(g.members?g.members.length:1)+'人</span></span>'+
+    '<span class="tm">'+convTime(it.ts)+'</span></div>'+
+    '<div class="prev">'+esc(it.last||'群聊已创建')+'</div></div>'+
+    (un?'<div class="badge">'+(un>99?'99+':un)+'</div>':'');
+  el.onclick=()=>openGroup(it.id);
+  el.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();showGroupCtx(e.clientX,e.clientY,it);};
+  box.appendChild(el);
+}
+
+function renderDmRow(box,c){
     const on=onlineOf(c.peer_id);
     const un=S.unread[c.peer_id]||0;
     const el=document.createElement('div');
@@ -442,7 +518,6 @@ function renderConvs(){
     el.onclick=()=>openChat({id:c.peer_id,nick:c.nick,ip:(on||{}).ip,port:(on||{}).port,trusted:true});
     el.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();showCtx(e.clientX,e.clientY,c);};
     box.appendChild(el);
-  });
 }
 
 async function openChat(peer){
@@ -459,7 +534,7 @@ async function openChat(peer){
 }
 
 function closeChat(){
-  S.activePeer=null;
+  S.activePeer=null; S.activeGroup=null;
   try{ inv('set_active_peer',{peerId:''}); }catch(e){}
   $('chatView').hidden=true;
   $('blankView').hidden=false;
@@ -593,20 +668,28 @@ function showNextRequest(){
   if(!p) return;
   S.curReq=p;
   const isPair=p.kind==='pair';
-  $('reqTitle').textContent=isPair?'配对请求':'收到文件';
+  const isGroup=p.kind==='group';
+  $('reqTitle').textContent=isGroup?'群聊邀请':(isPair?'配对请求':'收到文件');
   const lines=[];
-  lines.push('<div class="reqLine"><b>'+esc(p.peer_nick||'设备')+'</b> '+(isPair?'请求与你配对':'向你发送了文件')+'</div>');
+  if(isGroup){
+    lines.push('<div class="reqLine"><b>'+esc(p.peer_nick||'群主')+'</b> 邀请你加入</div>');
+    lines.push('<div style="text-align:center;font-size:17px;font-weight:600;margin:12px 0 6px">'+esc(p.group_name||'群聊')+'</div>');
+  }else{
+    lines.push('<div class="reqLine"><b>'+esc(p.peer_nick||'设备')+'</b> '+(isPair?'请求与你配对':'向你发送了文件')+'</div>');
+  }
   if(isPair){
     lines.push('<div class="pairCode" style="margin:14px 0 10px;font-size:26px;letter-spacing:8px">'+esc(p.code||'------')+'</div>');
     lines.push('<div style="text-align:center;font-size:11.5px;color:#999">确认与对方屏幕显示一致后再同意</div>');
-  }else{
+  }else if(!isGroup){
     lines.push('<div class="fileList">'+(p.files||[]).slice(0,8).map(f=>'<div>· '+esc(f)+'</div>').join('')+
       ((p.files||[]).length>8?'<div>… 还有 '+((p.files||[]).length-8)+' 个</div>':'')+'</div>');
   }
   $('reqBody').innerHTML=lines.join('');
-  $('reqFoot').innerHTML=isPair
-    ? '<button class="danger" id="reqReject">拒绝</button><button class="primary" id="reqOnce">同意配对</button>'
-    : '<button class="danger" id="reqReject">拒绝</button><button class="primary" id="reqOnce">接收</button>';
+  $('reqFoot').innerHTML=isGroup
+    ? '<button class="danger" id="reqReject">拒绝</button><button class="primary" id="reqOnce">加入群聊</button>'
+    : (isPair
+      ? '<button class="danger" id="reqReject">拒绝</button><button class="primary" id="reqOnce">同意配对</button>'
+      : '<button class="danger" id="reqReject">拒绝</button><button class="primary" id="reqOnce">接收</button>');
   $('reqReject').onclick=()=>answerReq(false);
   $('reqOnce').onclick=()=>answerReq(true);
   $('reqModal').hidden=false;
@@ -617,6 +700,10 @@ async function answerReq(accept){
   $('reqModal').hidden=true; S.curReq=null;
   if(p){
     try{ await inv('respond_request',{key:p.key,accept:accept,remember:true}); }catch(e){}
+    if(accept&&p.kind==='group'){
+      await loadGroups();
+      openGroup(p.code);
+    }
     if(accept&&p.kind==='pair'){
       await refreshAll();
       const on=onlineOf(p.peer_id);
@@ -632,6 +719,16 @@ async function refreshAll(){
     S.peers=(b&&b.peers)||[];
   }catch(e){}
   try{ S.convs=(await inv('conversations'))||[]; }catch(e){ S.convs=[]; }
+  // 后台补拉各群缺失消息
+  for(const g of S.groups){
+    try{
+      const n=await inv('group_sync',{groupId:g.id});
+      if(n>0&&S.activeGroup&&S.activeGroup.id===g.id){
+        S.groupMsgs=await inv('group_history',{groupId:g.id});
+        renderGroupMsgs();
+      }
+    }catch(e){}
+  }
   renderConvs();
 }
 
@@ -672,8 +769,19 @@ async function refreshFeed(){
       await refreshAll();
     }
     if(S.activePeer) await syncHistory();
+    if(S.activeGroup) await syncGroupHistory();
   }catch(e){}
   busyFeed=false;
+}
+
+async function syncGroupHistory(){
+  if(!S.activeGroup) return;
+  try{
+    const h=await inv('group_history',{groupId:S.activeGroup.id});
+    if(Array.isArray(h)&&h.length!==S.groupMsgs.length){
+      S.groupMsgs=h; renderGroupMsgs();
+    }
+  }catch(e){}
 }
 
 async function syncHistory(){
@@ -736,9 +844,213 @@ $('saveSettings').onclick=async()=>{
   }catch(e){ toast('保存失败',true); }
 };
 
+
+/* ============ 群聊 ============ */
+async function openGroup(gid){
+  const g=S.groups.find(x=>x.id===gid);
+  if(!g) return;
+  S.activeGroup=g; S.activePeer=null; S.unread[gid]=0;
+  try{ inv('set_active_peer',{peerId:gid}); }catch(e){}
+  $('blankView').hidden=true;
+  $('chatView').hidden=false;
+  $('chatName').innerHTML=esc(g.name)+' <span style="font-weight:400;color:#999;font-size:12px">('+g.members.length+')</span>';
+  renderConvs();
+  try{ S.groupMsgs=await inv('group_history',{groupId:gid}); }catch(e){ S.groupMsgs=[]; }
+  renderGroupMsgs();
+  // 向群主补齐离线期间的消息
+  try{
+    const n=await inv('group_sync',{groupId:gid});
+    if(n>0){
+      S.groupMsgs=await inv('group_history',{groupId:gid});
+      renderGroupMsgs();
+    }
+  }catch(e){}
+  $('msgInput').focus();
+}
+
+function renderGroupMsgs(){
+  const box=$('msgs');
+  if(!S.groupMsgs.length){
+    box.innerHTML='<div style="text-align:center;color:#b2b2b2;font-size:12.5px;margin-top:30px">群聊已创建，发条消息试试</div>';
+    return;
+  }
+  const atBottom=box.scrollHeight-box.scrollTop-box.clientHeight<80;
+  box.innerHTML='';
+  let lastTs=0;
+  S.groupMsgs.forEach(m=>{
+    const ts=m.ts||0;
+    if(ts-lastTs>300000){
+      const d=document.createElement('div');
+      d.className='dayDiv'; d.textContent=dayLabel(ts);
+      box.appendChild(d);
+    }
+    lastTs=ts;
+    box.appendChild(buildGroupMsg(m));
+  });
+  if(atBottom) box.scrollTop=box.scrollHeight;
+}
+
+function buildGroupMsg(m){
+  const mine=(m.dir==='out')||(m.from_id===S.deviceId);
+  const row=document.createElement('div');
+  row.className='msgRow'+(mine?' out':'');
+  const who=m.from_nick||(mine?S.nick:'成员');
+  row.innerHTML='<div class="ava">'+esc(initial(who))+'</div>';
+  const wrap=document.createElement('div');
+  wrap.className='bubWrap';
+  if(!mine){
+    const nm=document.createElement('div');
+    nm.className='fromName'; nm.textContent=who;
+    wrap.appendChild(nm);
+  }
+  const b=document.createElement('div');
+  b.className='bub '+(mine?'out':'in');
+  b.textContent=m.text||'';
+  wrap.appendChild(b);
+  row.appendChild(wrap);
+  return row;
+}
+
+async function doSendGroup(){
+  const text=$('msgInput').value.trim();
+  if(!text||!S.activeGroup) return;
+  $('msgInput').value=''; $('msgInput').style.height='38px';
+  try{
+    await inv('group_send',{groupId:S.activeGroup.id,text});
+    setTimeout(async()=>{
+      try{ S.groupMsgs=await inv('group_history',{groupId:S.activeGroup.id}); renderGroupMsgs(); }catch(e){}
+    },250);
+  }catch(e){ toast(String(e).replace(/^Error:\s*/,''),true); }
+}
+
+/* 群成员面板 */
+function openMembers(){
+  const g=S.activeGroup;
+  if(!g) return;
+  $('memTitle').textContent=g.name+' · '+g.members.length+' 人';
+  const box=$('memList');
+  box.innerHTML='';
+  const isOwner=g.owner_id===S.deviceId;
+  g.members.forEach(m=>{
+    const on=onlineOf(m.id);
+    const row=document.createElement('div');
+    row.className='memRow';
+    row.innerHTML='<div class="ava">'+esc(initial(m.nick))+'</div>'+
+      '<div class="nm">'+esc(m.nick||'成员')+(m.id===S.deviceId?'（我）':'')+'</div>'+
+      (m.role==='owner'?'<span class="role">群主</span>':(on?'<span class="role" style="color:#07c160">在线</span>':'<span class="role">离线</span>'));
+    if(isOwner&&m.role!=='owner'){
+      const k=document.createElement('button');
+      k.className='kick'; k.textContent='移出';
+      k.onclick=async()=>{
+        try{
+          await inv('group_remove_member',{groupId:g.id,memberId:m.id});
+          await loadGroups();
+          openMembers();
+          toast('已移出');
+        }catch(e){ toast('操作失败',true); }
+      };
+      row.appendChild(k);
+    }
+    box.appendChild(row);
+  });
+  $('membersModal').hidden=false;
+}
+
+/* 邀请成员 */
+async function openInvite(){
+  const g=S.activeGroup;
+  if(!g||g.owner_id!==S.deviceId){ toast('只有群主可以邀请',true); return; }
+  const inGroup=new Set(g.members.map(m=>m.id));
+  const list=S.online.filter(p=>!inGroup.has(p.id));
+  $('memTitle').textContent='邀请加入 '+g.name;
+  const box=$('memList');
+  if(!list.length){
+    box.innerHTML='<div style="text-align:center;color:#999;font-size:12.5px;padding:20px 0">没有可邀请的设备</div>';
+  }else{
+    box.innerHTML='';
+    list.forEach(p=>{
+      const row=document.createElement('div');
+      row.className='memRow';
+      row.innerHTML='<div class="ava">'+esc(initial(p.nick))+'</div>'+
+        '<div class="nm">'+esc(p.nick||'设备')+'</div><div class="go" style="color:#07c160;font-size:12px">邀请</div>';
+      row.style.cursor='pointer';
+      row.onclick=async()=>{
+        try{
+          const ok=await inv('group_invite',{
+            groupId:g.id, peerIp:p.ip, peerPort:p.port, peerId:p.id, peerNick:p.nick||''
+          });
+          if(ok){
+            await inv('group_add_member',{groupId:g.id,id:p.id,nick:p.nick||'设备',ip:p.ip,port:p.port});
+            await loadGroups();
+            openMembers();
+            toast('已邀请 '+(p.nick||'设备'));
+          }else{
+            toast('对方拒绝了邀请',true);
+          }
+        }catch(e){ toast(String(e).replace(/^Error:\s*/,''),true); }
+      };
+      box.appendChild(row);
+    });
+  }
+  $('membersModal').hidden=false;
+}
+
+async function loadGroups(){
+  try{ S.groups=await inv('group_list')||[]; }catch(e){ S.groups=[]; }
+  renderConvs();
+}
+
+/* 群右键菜单 */
+function showGroupCtx(x,y,it){
+  const g=S.groups.find(v=>v.id===it.id);
+  if(!g) return;
+  const isOwner=g.owner_id===S.deviceId;
+  const m=$('ctxMenu');
+  m.innerHTML=isOwner
+    ? '<button id="ctxInvite">邀请成员</button><button id="ctxMem">查看成员</button><button id="ctxDissolve" class="danger">解散群聊</button>'
+    : '<button id="ctxMem">查看成员</button><button id="ctxLeave" class="danger">退出群聊</button>';
+  m.style.left=Math.min(x,innerWidth-160)+'px';
+  m.style.top=Math.min(y,innerHeight-100)+'px';
+  m.hidden=false;
+  if($('ctxInvite')) $('ctxInvite').onclick=()=>{ m.hidden=true; S.activeGroup=g; openInvite(); };
+  $('ctxMem').onclick=()=>{ m.hidden=true; S.activeGroup=g; openMembers(); };
+  if($('ctxDissolve')) $('ctxDissolve').onclick=async()=>{
+    m.hidden=true;
+    try{ await inv('group_dissolve',{groupId:g.id}); if(S.activeGroup&&S.activeGroup.id===g.id) closeChat(); await loadGroups(); toast('群聊已解散'); }
+    catch(e){ toast('操作失败',true); }
+  };
+  if($('ctxLeave')) $('ctxLeave').onclick=async()=>{
+    m.hidden=true;
+    try{
+      await inv('group_remove_member',{groupId:g.id,memberId:S.deviceId});
+      if(S.activeGroup&&S.activeGroup.id===g.id) closeChat();
+      await loadGroups(); toast('已退出群聊');
+    }catch(e){ toast('操作失败',true); }
+  };
+}
+
+/* 建群 */
+$('btnNewGroup').onclick=()=>{ $('gName').value=''; $('gVis').value='invite'; $('gDm').value='1'; $('groupModal').hidden=false; };
+$('gCancel').onclick=()=>{ $('groupModal').hidden=true; };
+$('gCreate').onclick=async()=>{
+  const name=$('gName').value.trim();
+  if(!name){ toast('请输入群名称',true); return; }
+  try{
+    const g=await inv('group_create',{
+      name, visibility:$('gVis').value, restrictDm:$('gDm').value==='1'
+    });
+    $('groupModal').hidden=true;
+    await loadGroups();
+    openGroup(g.id);
+    toast('群聊已创建，可右键邀请成员');
+  }catch(e){ toast(String(e).replace(/^Error:\s*/,''),true); }
+};
+$('memClose').onclick=()=>{ $('membersModal').hidden=true; };
+
 $('btnDiscover').onclick=()=>{ renderDevices(); $('discoverModal').hidden=false; };
 $('discoverClose').onclick=()=>{ $('discoverModal').hidden=true; };
 $('btnBack').onclick=closeChat;
+$('chatName').onclick=()=>{ if(S.activeGroup) openMembers(); };
 $('btnSend').onclick=doSend;
 $('msgInput').addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); doSend(); }
@@ -757,6 +1069,7 @@ $('btnPickFiles').onclick=async()=>{
 };
 
 async function doSend(){
+  if(S.activeGroup) return doSendGroup();
   if(!S.activePeer) return;
   const text=$('msgInput').value.trim();
   const files=S.picked.slice();
@@ -861,6 +1174,7 @@ async function boot(){
   }
 
   await refreshAll();
+  await loadGroups();
   pollPeers();
   refreshFeed();
 

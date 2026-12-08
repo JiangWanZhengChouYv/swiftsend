@@ -1,5 +1,6 @@
 mod config;
 mod discovery;
+mod groups;
 mod settings;
 mod transfer;
 
@@ -396,6 +397,73 @@ fn request_notification(app: tauri::AppHandle) -> Result<bool, String> {
     Ok(granted)
 }
 
+
+// ==================== 群组命令 ====================
+
+#[tauri::command]
+fn group_list() -> Vec<groups::Group> { groups::load_groups() }
+
+#[tauri::command]
+fn group_create(name: String, visibility: String, restrict_dm: bool) -> Result<groups::Group, String> {
+    let s = settings::load();
+    groups::create(name, s.device_id, s.nick, visibility, restrict_dm)
+}
+
+#[tauri::command]
+async fn group_invite(group_id: String, peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String)
+    -> Result<bool, String>
+{
+    let r = tokio::task::spawn_blocking(move || {
+        transfer::invite_to_group(group_id, peer_ip, peer_port)
+    }).await.map_err(|e| e.to_string())??;
+    if r["ok"].as_bool().unwrap_or(false) {
+        // 邀请成功，把对方记入成员
+        let gid = r["group_id"].as_str().map(|s| s.to_string()).unwrap_or_default();
+        let _ = gid;
+        Ok(true)
+    } else { Ok(false) }
+}
+
+#[tauri::command]
+fn group_add_member(group_id: String, id: String, nick: String, ip: String, port: u16) -> Result<(), String> {
+    transfer::add_group_member(group_id, id, nick, ip, port)
+}
+
+#[tauri::command]
+fn group_send(group_id: String, text: String) -> Result<(), String> {
+    transfer::send_group_msg(group_id, text)
+}
+
+#[tauri::command]
+async fn group_sync(group_id: String) -> Result<usize, String> {
+    tokio::task::spawn_blocking(move || transfer::sync_group(group_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn group_history(group_id: String) -> Vec<serde_json::Value> {
+    settings::load_chat(&group_id)
+}
+
+#[tauri::command]
+fn group_remove_member(group_id: String, member_id: String) -> Result<(), String> {
+    groups::remove_member(&group_id, &member_id)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn group_dissolve(group_id: String) -> Result<(), String> {
+    groups::remove(&group_id)
+}
+
+#[tauri::command]
+fn group_shares(group_id: String, peer_id: String) -> bool {
+    groups::get(&group_id)
+        .map(|g| g.members.iter().any(|m| m.id == peer_id))
+        .unwrap_or(false)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -448,6 +516,16 @@ pub fn run() {
             notify,
             platform,
             open_privacy_settings,
+            group_list,
+            group_create,
+            group_invite,
+            group_add_member,
+            group_send,
+            group_history,
+            group_sync,
+            group_remove_member,
+            group_dissolve,
+            group_shares,
             notification_granted,
             request_notification,
             set_active_peer,
