@@ -1,13 +1,13 @@
 [package]
-name = "swiftsend"
+name = "swiftchat"
 version = "0.1.0"
-description = "SwiftSend - 局域网快传"
-authors = ["SwiftSend"]
+description = "SwiftChat - 局域网即时通讯"
+authors = ["SwiftChat"]
 edition = "2021"
 build = "build.rs"
 
 [lib]
-name = "swiftsend_lib"
+name = "swiftchat_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = "0.8"

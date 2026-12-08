@@ -44,8 +44,8 @@ fn base_dir() -> PathBuf {
         .or_else(|_| std::env::var("HOME"))
         .unwrap_or_else(|_| ".".to_string());
     let name = match instance_key() {
-        Some(k) => format!(".swiftsend-{}", k),
-        None => ".swiftsend".to_string(),
+        Some(k) => format!(".swiftchat-{}", k),
+        None => ".swiftchat".to_string(),
     };
     PathBuf::from(base).join(name)
 }
@@ -62,13 +62,13 @@ fn instance_key() -> Option<String> {
     // macOS: /Applications/NAME.app/Contents/MacOS/binary
     if let Some(idx) = s.find(".app/Contents/MacOS/") {
         let name = s[..idx].rsplit('/').next()?;
-        if name != "SWIFTSEND" { return Some(sanitize(name)); }
+        if name != "SwiftChat" && name != "SWIFTSEND" { return Some(sanitize(name)); }
         return None;
     }
     // Windows / Linux: 按可执行文件名区分
     let name = exe.file_stem()?.to_string_lossy().to_string();
     let lower = name.to_lowercase();
-    if lower != "swiftsend" { return Some(sanitize(&name)); }
+    if lower != "swiftchat" && lower != "swiftsend" { return Some(sanitize(&name)); }
     None
 }
 
@@ -94,6 +94,24 @@ fn gen_device_id() -> String {
 
 pub fn load() -> Settings {
     let p = settings_path();
+    // 从旧版 .swiftsend 迁移一次
+    if !p.exists() {
+        if let Some(dir) = p.parent() {
+            let old = dir.with_file_name(dir.file_name().and_then(|n| n.to_str())
+                .map(|n| n.replacen(".swiftchat", ".swiftsend", 1))
+                .unwrap_or_default());
+            if old.exists() && old != *dir {
+                let _ = fs::create_dir_all(dir);
+                let _ = fs::copy(old.join("settings.json"), &p);
+                let _ = fs::create_dir_all(dir.join("chats"));
+                if let Ok(entries) = fs::read_dir(old.join("chats")) {
+                    for e in entries.flatten() {
+                        let _ = fs::copy(e.path(), dir.join("chats").join(e.file_name()));
+                    }
+                }
+            }
+        }
+    }
     let mut s: Settings = fs::read_to_string(&p)
         .ok()
         .and_then(|v| serde_json::from_str(&v).ok())

@@ -15,11 +15,11 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: msi,nsis
-            artifact: SWIFTSEND-windows-x64
+            artifact: SwiftChat-windows-x64
           - os: macos-latest
             target: aarch64-apple-darwin
             bundles: app,dmg
-            artifact: SWIFTSEND-macos-arm64
+            artifact: SwiftChat-macos-arm64
 
     runs-on: ${{ matrix.os }}
 

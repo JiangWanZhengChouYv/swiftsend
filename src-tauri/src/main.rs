@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    swiftsend_lib::run()
+    swiftchat_lib::run()
 }

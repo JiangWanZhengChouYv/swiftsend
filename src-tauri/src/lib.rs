@@ -256,9 +256,51 @@ async fn pick_files(app: tauri::AppHandle) -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// 会话摘要：每个已配对设备的最后一条消息，供左侧列表使用。
+#[derive(Serialize)]
+struct Conv {
+    peer_id: String,
+    nick: String,
+    last_text: String,
+    last_ts: u64,
+    last_kind: String,
+}
+
+#[tauri::command]
+fn conversations() -> Vec<Conv> {
+    let s = settings::load();
+    let mut out: Vec<Conv> = s.peers.iter().map(|p| {
+        let hist = settings::load_chat(&p.id);
+        let last = hist.last();
+        let (text, ts, kind) = match last {
+            Some(m) => {
+                let k = m["type"].as_str().unwrap_or("msg").to_string();
+                let t = if k == "file" {
+                    format!("[文件] {}", m["name"].as_str().unwrap_or(""))
+                } else {
+                    m["text"].as_str().unwrap_or("").to_string()
+                };
+                (t, m["ts"].as_u64().unwrap_or(0), k)
+            }
+            None => (String::new(), 0, String::new()),
+        };
+        Conv { peer_id: p.id.clone(), nick: p.nick.clone(), last_text: text, last_ts: ts, last_kind: kind }
+    }).collect();
+    out.sort_by(|a, b| b.last_ts.cmp(&a.last_ts));
+    out
+}
+
+/// 发送系统通知（窗口不在前台时由前端调用）。
+#[tauri::command]
+fn notify(app: tauri::AppHandle, title: String, body: String) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             list_groups,
             pick_group,
@@ -283,6 +325,8 @@ pub fn run() {
             take_pair_results,
             take_inbox,
             chat_history,
+            conversations,
+            notify,
             clear_items,
         ])
         .run(tauri::generate_context!())
