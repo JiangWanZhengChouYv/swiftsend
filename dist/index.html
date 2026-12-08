@@ -405,10 +405,8 @@ body{
     <div class="bd">
       <div class="field"><label>群名称</label><input id="gName" type="text" maxlength="20" placeholder="例如 项目讨论"></div>
       <div class="field"><label>谁能加入</label>
-        <select id="gVis">
-          <option value="invite">仅邀请（推荐）</option>
-          <option value="public">公开（同网可见可申请）</option>
-        </select>
+        <input id="gVis" type="text" value="仅群主邀请" readonly style="background:#f2f2f2;color:#888">
+        <div class="hint">群聊一律由群主邀请加入，不公开发现</div>
       </div>
       <div class="field">
         <label>私聊限制</label>
@@ -1189,7 +1187,7 @@ function showGroupCtx(x,y,it){
 
 /* 建群 */
 $('btnNewGroup').onclick=()=>{
-  $('gName').value=''; $('gVis').value='invite'; $('gDm').value='1'; $('groupModal').hidden=false;
+  $('gName').value=''; $('gDm').value='1'; $('groupModal').hidden=false;
 };
 $('gCancel').onclick=()=>{ $('groupModal').hidden=true; };
 $('gCreate').onclick=async()=>{
@@ -1197,7 +1195,7 @@ $('gCreate').onclick=async()=>{
   if(!name){ toast('请输入群名称',true); return; }
   try{
     const g=await inv('group_create',{
-      name, visibility:$('gVis').value, restrictDm:$('gDm').value==='1'
+      name, visibility:'invite', restrictDm:$('gDm').value==='1'
     });
     $('groupModal').hidden=true;
     await loadGroups();
