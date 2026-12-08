@@ -357,7 +357,19 @@ fn handle_incoming(mut stream: TcpStream) {
                 let msg_id = v["msg_id"].as_str().unwrap_or("").to_string();
                 let from_id = v["from_id"].as_str().unwrap_or(&peer_id).to_string();
                 let from_nick = v["from_nick"].as_str().unwrap_or("").to_string();
-                let text = v["text"].as_str().unwrap_or("").to_string();
+                // 群消息用群密钥解密
+                let text = if v["enc"].as_bool().unwrap_or(false) {
+                    let key = crate::groups::get(&gid).map(|g| g.key).unwrap_or_default();
+                    if key.is_empty() { String::new() }
+                    else {
+                        crate::crypto::decrypt_with_key(&key,
+                            v["cipher"].as_str().unwrap_or(""),
+                            v["nonce"].as_str().unwrap_or(""))
+                            .unwrap_or_default()
+                    }
+                } else {
+                    v["text"].as_str().unwrap_or("").to_string()
+                };
                 let ts = v["ts"].as_u64().unwrap_or_else(settings::now_ms);
                 if gid.is_empty() || text.is_empty() { continue; }
                 // 去重：同一条消息只处理一次
@@ -465,6 +477,14 @@ fn handle_incoming(mut stream: TcpStream) {
                 let gid = v["group_id"].as_str().unwrap_or("").to_string();
                 if gid.is_empty() { continue; }
                 if let Some(arr) = v["members"].as_array() { merge_members(&gid, arr); }
+                // 同步群密钥（新成员或密钥轮换时）
+                if let Some(k) = v["key"].as_str() {
+                    if !k.is_empty() {
+                        if let Some(mut g) = crate::groups::get(&gid) {
+                            if g.key != k { g.key = k.to_string(); let _ = crate::groups::upsert(g); }
+                        }
+                    }
+                }
             }
             "group_sync" => {
                 let gid = v["group_id"].as_str().unwrap_or("").to_string();
@@ -771,11 +791,25 @@ fn forward_group_msg(ip: &str, port: u16, gid: &str, msg_id: &str,
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut resp = String::new();
     let _ = reader.read_line(&mut resp);
-    let frame = serde_json::json!({
-        "t":"group_msg","group_id":gid,"msg_id":msg_id,
-        "from_id":from_id,"from_nick":from_nick,"text":text,"ts":ts,
-        "members":members
-    });
+    let key = crate::groups::get(gid).map(|g| g.key).unwrap_or_default();
+    let frame = if !key.is_empty() {
+        match crate::crypto::encrypt_with_key(&key, text) {
+            Some((c, n)) => serde_json::json!({
+                "t":"group_msg","group_id":gid,"msg_id":msg_id,
+                "from_id":from_id,"from_nick":from_nick,"enc":true,"cipher":c,"nonce":n,
+                "ts":ts,"members":members
+            }),
+            None => serde_json::json!({
+                "t":"group_msg","group_id":gid,"msg_id":msg_id,
+                "from_id":from_id,"from_nick":from_nick,"text":text,"ts":ts,"members":members
+            }),
+        }
+    } else {
+        serde_json::json!({
+            "t":"group_msg","group_id":gid,"msg_id":msg_id,
+            "from_id":from_id,"from_nick":from_nick,"text":text,"ts":ts,"members":members
+        })
+    };
     stream.write_all(format!("{}\n", frame).as_bytes()).map_err(|e| e.to_string())?;
     let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
     let _ = stream.flush();
@@ -932,7 +966,8 @@ fn push_members(ip: &str, port: u16, gid: &str, my_id: &str, my_nick: &str,
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut resp = String::new();
     let _ = reader.read_line(&mut resp);
-    let frame = serde_json::json!({"t":"group_members","group_id":gid,"members":members});
+    let key = crate::groups::get(gid).map(|g| g.key).unwrap_or_default();
+    let frame = serde_json::json!({"t":"group_members","group_id":gid,"members":members,"key":key});
     stream.write_all(format!("{}\n", frame).as_bytes()).map_err(|e| e.to_string())?;
     let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
     let _ = stream.flush();

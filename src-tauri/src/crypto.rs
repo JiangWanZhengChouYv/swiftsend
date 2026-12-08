@@ -100,3 +100,31 @@ pub fn decrypt(peer_id: &str, cipher_b64: &str, nonce_b64: &str) -> Option<Strin
 pub fn has_key(peer_id: &str) -> bool {
     load_keys().peers.contains_key(peer_id)
 }
+
+
+// ---------- 对称密钥加解密（群消息） ----------
+
+/// 用给定 base64 密钥加密。
+pub fn encrypt_with_key(key_b64: &str, plaintext: &str) -> Option<(String, String)> {
+    let key = B64.decode(key_b64).ok()?;
+    if key.len() != 32 { return None; }
+    let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+    let mut nonce_bytes = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ct = cipher.encrypt(nonce, plaintext.as_bytes()).ok()?;
+    Some((B64.encode(ct), B64.encode(nonce_bytes)))
+}
+
+/// 用给定 base64 密钥解密。
+pub fn decrypt_with_key(key_b64: &str, cipher_b64: &str, nonce_b64: &str) -> Option<String> {
+    let key = B64.decode(key_b64).ok()?;
+    if key.len() != 32 { return None; }
+    let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+    let ct = B64.decode(cipher_b64).ok()?;
+    let nb = B64.decode(nonce_b64).ok()?;
+    if nb.len() != 12 { return None; }
+    let nonce = Nonce::from_slice(&nb);
+    let pt = cipher.decrypt(nonce, ct.as_ref()).ok()?;
+    String::from_utf8(pt).ok()
+}

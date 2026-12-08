@@ -26,6 +26,9 @@ pub struct Group {
     pub visibility: String,
     /// 是否限制仅群成员可私聊
     pub restrict_dm: bool,
+    /// 群密钥（base64，32 字节）。空表示未启用加密
+    #[serde(default)]
+    pub key: String,
     pub created_at: u64,
 }
 
@@ -44,6 +47,15 @@ pub fn save_groups(groups: &[Group]) -> Result<(), String> {
     if let Some(dir) = p.parent() { fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
     fs::write(&p, serde_json::to_string_pretty(groups).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())
+}
+
+/// 生成群密钥（32 字节，base64）。
+pub fn gen_group_key() -> String {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use rand::RngCore;
+    let mut raw = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut raw);
+    B64.encode(raw)
 }
 
 fn gen_group_id() -> String {
@@ -66,6 +78,7 @@ pub fn create(name: String, owner_id: String, owner_nick: String,
         }],
         visibility,
         restrict_dm,
+        key: gen_group_key(),
         created_at: settings::now_ms(),
     };
     let mut all = load_groups();

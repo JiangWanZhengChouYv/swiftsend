@@ -186,6 +186,12 @@ pub fn load_chat(peer_id: &str) -> Vec<serde_json::Value> {
 pub fn append_chat(peer_id: &str, mut items: Vec<serde_json::Value>) -> Result<(), String> {
     let mut all = load_chat(peer_id);
     all.append(&mut items);
+    // 每会话最多保留 1000 条，超出丢弃最旧的
+    const MAX_HISTORY: usize = 1000;
+    if all.len() > MAX_HISTORY {
+        let drop_n = all.len() - MAX_HISTORY;
+        all.drain(0..drop_n);
+    }
     let p = chat_path(peer_id);
     if let Some(dir) = p.parent() { fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
     fs::write(&p, serde_json::to_string(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())

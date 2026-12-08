@@ -403,7 +403,20 @@ fn request_notification(app: tauri::AppHandle) -> Result<bool, String> {
 // ==================== 群组命令 ====================
 
 #[tauri::command]
-fn group_list() -> Vec<groups::Group> { groups::load_groups() }
+fn group_list() -> Vec<groups::Group> {
+    let mut list = groups::load_groups();
+    let my_id = settings::load().device_id;
+    let mut changed = false;
+    // 旧群补生成密钥
+    for g in list.iter_mut() {
+        if g.key.is_empty() && g.owner_id == my_id {
+            g.key = groups::gen_group_key();
+            changed = true;
+        }
+    }
+    if changed { let _ = groups::save_groups(&list); }
+    list
+}
 
 #[tauri::command]
 fn group_create(name: String, visibility: String, restrict_dm: bool) -> Result<groups::Group, String> {
