@@ -406,6 +406,9 @@ fn group_list() -> Vec<groups::Group> { groups::load_groups() }
 
 #[tauri::command]
 fn group_create(name: String, visibility: String, restrict_dm: bool) -> Result<groups::Group, String> {
+    if !is_domain_owner() {
+        return Err("只有域管理员可以建群".to_string());
+    }
     let s = settings::load();
     groups::create(name, s.device_id, s.nick, visibility, restrict_dm)
 }
@@ -476,6 +479,12 @@ struct DomainInfo {
     owner_nick: String,
     owner_rank: u64,
     is_owner: bool,
+}
+
+/// 自己是否域管理员（rank 在所有在线设备中最小）。
+fn is_domain_owner() -> bool {
+    let my_rank = settings::load().rank;
+    peers().iter().all(|p| p.rank == 0 || p.rank > my_rank)
 }
 
 /// 域管理员 = 所有在线设备中 rank 最小者（自己参与比较）。

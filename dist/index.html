@@ -47,6 +47,8 @@ body{
 .footBtn{flex:1;border:0;background:#fff;border-radius:5px;padding:8px 6px;font:inherit;font-size:12.5px;color:#444;cursor:pointer}
 .footBtn:hover{background:#efefef}
 .footBtn b{color:#07c160;font-weight:600}
+.footBtn:disabled{color:#bbb;cursor:not-allowed;background:#f2f2f2}
+.footBtn:disabled b{color:#ccc}
 
 .main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg)}
 .chatHead{height:52px;flex:none;display:flex;align-items:center;justify-content:center;border-bottom:1px solid #dedede;background:#f7f7f7;position:relative}
@@ -1044,7 +1046,10 @@ function showGroupCtx(x,y,it){
 }
 
 /* 建群 */
-$('btnNewGroup').onclick=()=>{ $('gName').value=''; $('gVis').value='invite'; $('gDm').value='1'; $('groupModal').hidden=false; };
+$('btnNewGroup').onclick=()=>{
+  if(S.domain&&!S.domain.is_owner){ toast('只有域管理员可以建群',true); return; }
+  $('gName').value=''; $('gVis').value='invite'; $('gDm').value='1'; $('groupModal').hidden=false;
+};
 $('gCancel').onclick=()=>{ $('groupModal').hidden=true; };
 $('gCreate').onclick=async()=>{
   const name=$('gName').value.trim();
@@ -1080,6 +1085,10 @@ async function refreshDomain(){
     line.style.cursor='default';
     line.onclick=null;
   }
+  // 只有域管理员能建群
+  const ng=$('btnNewGroup');
+  ng.disabled=!d.is_owner;
+  ng.title=d.is_owner?'':'只有域管理员可以建群';
 }
 
 async function openDomainTransfer(){
