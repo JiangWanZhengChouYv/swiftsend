@@ -415,11 +415,16 @@ fn handle_incoming(mut stream: TcpStream) {
                     // 中继深度控制：ttl=2 表示最多再经两跳
                     let ttl = v["ttl"].as_u64().unwrap_or(2);
                     // 中继：存一份密文（收件人上线后可来取），再转发
+                    let mut holders: Vec<String> = v["holders"].as_array()
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                        .unwrap_or_default();
+                    holders.push(my_id.clone());
+                    holders.sort(); holders.dedup();
                     store_relay(RelayItem {
                         to: to.clone(), from_id: from_id.clone(), from_nick: from_nick.clone(),
                         cipher: v["cipher"].as_str().unwrap_or("").to_string(),
                         nonce: v["nonce"].as_str().unwrap_or("").to_string(),
-                        msg_id: msg_id.clone(), ts,
+                        msg_id: msg_id.clone(), ts, holders: holders.clone(),
                     });
                     // 深度控制：ttl 归零后不再往外扩散
                     if ttl > 0 {
@@ -430,7 +435,7 @@ fn handle_incoming(mut stream: TcpStream) {
                                 let _ = forward_relay(&ip, port, &gid, &to, &from_id, &from_nick,
                                                        v["cipher"].as_str().unwrap_or(""),
                                                        v["nonce"].as_str().unwrap_or(""),
-                                                       &msg_id, ts, ttl - 1);
+                                                       &msg_id, ts, ttl - 1, &holders);
                             }
                         }
                     }
@@ -1089,7 +1094,8 @@ fn common_group(peer_id: &str) -> Option<crate::groups::Group> {
 
 /// 转发一条私聊中继帧给某成员。
 fn forward_relay(ip: &str, port: u16, gid: &str, to: &str, from_id: &str, from_nick: &str,
-                 cipher: &str, nonce: &str, msg_id: &str, ts: u64, ttl: u64) -> Result<(), String> {
+                 cipher: &str, nonce: &str, msg_id: &str, ts: u64, ttl: u64,
+                 holders: &[String]) -> Result<(), String> {
     if ip.is_empty() || port == 0 { return Err("地址缺失".into()); }
     let (my_id, my_nick) = {
         let g = shared().lock().map_err(|e| e.to_string())?;
@@ -1105,7 +1111,7 @@ fn forward_relay(ip: &str, port: u16, gid: &str, to: &str, from_id: &str, from_n
     let _ = reader.read_line(&mut resp);
     let frame = serde_json::json!({
         "t":"relay_dm","group_id":gid,"to":to,"from_id":from_id,"from_nick":from_nick,
-        "cipher":cipher,"nonce":nonce,"msg_id":msg_id,"ts":ts,"ttl":ttl
+        "cipher":cipher,"nonce":nonce,"msg_id":msg_id,"ts":ts,"ttl":ttl,"holders":holders
     });
     stream.write_all(format!("{}\n", frame).as_bytes()).map_err(|e| e.to_string())?;
     let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
@@ -1128,14 +1134,14 @@ pub fn relay_dm(peer_id: &str, peer_nick: &str, text: &str) -> Result<bool, Stri
     for m in grp.members.iter().filter(|m| m.id != my_id && m.id != peer_id) {
         let (ip, port) = fresh_addr(&m.id, &m.ip, m.port);
         if ip.is_empty() || port == 0 { continue; }
-        if forward_relay(&ip, port, &grp.id, peer_id, &my_id, &my_nick, &cipher, &nonce, &msg_id, settings::now_ms(), 2).is_ok() {
+        if forward_relay(&ip, port, &grp.id, peer_id, &my_id, &my_nick, &cipher, &nonce, &msg_id, settings::now_ms(), 2, &[my_id.clone()]).is_ok() {
             delivered = true;
         }
     }
     // 对方自己在群里也可能直接连得上，顺带试一次
     if let Some(target) = grp.members.iter().find(|m| m.id == peer_id) {
         if !target.ip.is_empty() && target.port > 0 {
-            if forward_relay(&target.ip, target.port, &grp.id, peer_id, &my_id, &my_nick, &cipher, &nonce, &msg_id, settings::now_ms(), 2).is_ok() {
+            if forward_relay(&target.ip, target.port, &grp.id, peer_id, &my_id, &my_nick, &cipher, &nonce, &msg_id, settings::now_ms(), 2, &[my_id.clone()]).is_ok() {
                 delivered = true;
             }
         }
@@ -1155,6 +1161,9 @@ pub struct RelayItem {
     pub nonce: String,
     pub msg_id: String,
     pub ts: u64,
+    /// 已知缓存过这条消息的设备
+    #[serde(default)]
+    pub holders: Vec<String>,
 }
 
 fn relay_path() -> std::path::PathBuf {
@@ -1179,9 +1188,11 @@ fn save_relay_all(items: &[RelayItem]) {
 /// 保存一条中继密文（同一 msg_id 只存一次）。
 fn store_relay(item: RelayItem) {
     let mut list = load_relay_all();
+    // 7 天过期
+    let cutoff = settings::now_ms().saturating_sub(7 * 24 * 3600 * 1000);
+    list.retain(|x| x.ts >= cutoff);
     if list.iter().any(|x| x.msg_id == item.msg_id) { return; }
     list.push(item);
-    // 上限保护，避免无限增长
     if list.len() > 5000 { list.drain(0..1000); }
     save_relay_all(&list);
 }
@@ -1194,7 +1205,7 @@ fn load_relay_for(to: &str, since: u64) -> Vec<RelayItem> {
 }
 
 /// 向某设备拉取发给我的中继密文。
-fn pull_relay(ip: &str, port: u16, peer_id: &str, my_id: &str, my_nick: &str, since: u64) -> Result<usize, String> {
+fn pull_relay(ip: &str, port: u16, peer_id: &str, my_id: &str, my_nick: &str, since: u64) -> Result<(usize, Vec<String>), String> {
     let mut stream = TcpStream::connect((ip, port)).map_err(|e| e.to_string())?;
     stream.set_nodelay(true).ok();
     stream.set_read_timeout(Some(Duration::from_secs(8))).ok();
@@ -1212,11 +1223,22 @@ fn pull_relay(ip: &str, port: u16, peer_id: &str, my_id: &str, my_nick: &str, si
     let _ = stream.flush();
 
     let mut got = 0usize;
+    let mut holders: Vec<String> = Vec::new();
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) { Ok(0) | Err(_) => break, Ok(_) => {} }
         let v: serde_json::Value = match serde_json::from_str(line.trim()) { Ok(v) => v, Err(_) => break };
         if v["t"].as_str() != Some("relay_dm") { continue; }
+        // 收集持有者，供继续遍历
+        if let Some(arr) = v["holders"].as_array() {
+            for h in arr {
+                if let Some(s2) = h.as_str() {
+                    if s2 != my_id && !holders.iter().any(|x| x == s2) {
+                        holders.push(s2.to_string());
+                    }
+                }
+            }
+        }
         let from_id = v["from_id"].as_str().unwrap_or("").to_string();
         let cipher = v["cipher"].as_str().unwrap_or("");
         let nonce = v["nonce"].as_str().unwrap_or("");
@@ -1231,7 +1253,7 @@ fn pull_relay(ip: &str, port: u16, peer_id: &str, my_id: &str, my_nick: &str, si
             got += 1;
         }
     }
-    Ok(got)
+    Ok((got, holders))
 }
 
 
@@ -1248,11 +1270,25 @@ pub fn full_sync() -> Result<usize, String> {
     }
 
     // 2) 向在线设备拉取发给我的中继密文
+    // 持有者图遍历：从在线设备出发，沿 holders 扩散，已访问不重复
     let online = crate::peers_for_sync();
     let hist = load_relay_all();
     let since = hist.iter().map(|x| x.ts).max().unwrap_or(0);
-    for (pid, ip, port) in online {
-        if let Ok(n) = pull_relay(&ip, port, &pid, &my_id, &my_nick, since) { total += n; }
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut queue: std::collections::VecDeque<(String, String, u16)> =
+        online.iter().map(|(i, ip, p)| (i.clone(), ip.clone(), *p)).collect();
+    while let Some((pid, ip, port)) = queue.pop_front() {
+        if visited.contains(&pid) { continue; }
+        visited.insert(pid.clone());
+        if let Ok((n, holders)) = pull_relay(&ip, port, &pid, &my_id, &my_nick, since) {
+            total += n;
+            for h in holders {
+                if visited.contains(&h) { continue; }
+                if let Some((_, hip, hport)) = online.iter().find(|(i, _, _)| *i == h) {
+                    queue.push_back((h, hip.clone(), *hport));
+                }
+            }
+        }
     }
     Ok(total)
 }
