@@ -412,21 +412,25 @@ fn handle_incoming(mut stream: TcpStream) {
                         crate::notify_background(&from_id, &from_nick, &text);
                     }
                 } else {
-                    // 中继深度控制：ttl=2 表示最多再经两跳
+                    // 消息深度：ttl=2 → 我是第 1 跳；ttl=1 → 第 2 跳；ttl=0 → 超出
                     let ttl = v["ttl"].as_u64().unwrap_or(2);
-                    // 中继：存一份密文（收件人上线后可来取），再转发
                     let mut holders: Vec<String> = v["holders"].as_array()
                         .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
                         .unwrap_or_default();
                     holders.push(my_id.clone());
                     holders.sort(); holders.dedup();
-                    store_relay(RelayItem {
-                        to: to.clone(), from_id: from_id.clone(), from_nick: from_nick.clone(),
-                        cipher: v["cipher"].as_str().unwrap_or("").to_string(),
-                        nonce: v["nonce"].as_str().unwrap_or("").to_string(),
-                        msg_id: msg_id.clone(), ts, holders: holders.clone(),
-                    });
-                    // 深度控制：ttl 归零后不再往外扩散
+
+                    // 严格只缓存深度 <= 2 的消息（源头在好友/好友的好友范围内）
+                    if ttl >= 1 {
+                        store_relay(RelayItem {
+                            to: to.clone(), from_id: from_id.clone(), from_nick: from_nick.clone(),
+                            cipher: v["cipher"].as_str().unwrap_or("").to_string(),
+                            nonce: v["nonce"].as_str().unwrap_or("").to_string(),
+                            msg_id: msg_id.clone(), ts, holders: holders.clone(),
+                            depth: 3 - ttl,
+                        });
+                    }
+                    // 只有还有余量才继续转发
                     if ttl > 0 {
                         if let Some(grp) = crate::groups::get(&gid) {
                             for m in grp.members.iter().filter(|m| m.id != from_id && m.id != my_id) {
@@ -1164,6 +1168,9 @@ pub struct RelayItem {
     /// 已知缓存过这条消息的设备
     #[serde(default)]
     pub holders: Vec<String>,
+    /// 本机缓存时的深度：1 = 好友发的，2 = 好友的好友发的
+    #[serde(default)]
+    pub depth: u64,
 }
 
 fn relay_path() -> std::path::PathBuf {
