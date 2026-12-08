@@ -270,6 +270,11 @@ body{
         <div class="hint" id="groupHint"></div>
       </div>
       <div class="field"><label>接收文件保存到</label><input id="setDir" type="text" placeholder="留空使用下载目录"></div>
+      <div class="field">
+        <label>通知</label>
+        <button class="permBtn" id="btnTestNotify" style="border-color:#d6d6d6;color:#444;padding:6px 12px">发送测试通知</button>
+        <div class="hint">窗口不在前台时，收到新消息会弹系统通知</div>
+      </div>
     </div>
     <div class="ft">
       <button id="cancelSettings">取消</button>
@@ -628,6 +633,12 @@ $('btnSettings').onclick=async()=>{
   $('settingsModal').hidden=false;
 };
 $('cancelSettings').onclick=()=>{ $('settingsModal').hidden=true; };
+$('btnTestNotify').onclick=async()=>{
+  try{
+    await inv('notify',{title:'SwiftChat',body:'通知已开启，新消息会在这里提醒你'});
+    toast('已发送，若没看到请检查系统通知设置');
+  }catch(e){ toast('通知发送失败：'+String(e).replace(/^Error:\s*/,''),true); }
+};
 $('saveSettings').onclick=async()=>{
   try{
     const s=await inv('get_settings');
