@@ -29,6 +29,9 @@
     "targets": ["app", "dmg", "msi", "nsis"],
     "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
     "shortDescription": "局域网即时通讯",
-    "longDescription": "SwiftChat - 局域网内即时通讯与文件传输，无需服务器，端到端直连。"
+    "longDescription": "SwiftChat - 局域网内即时通讯与文件传输，无需服务器，端到端直连。",
+    "macOS": {
+      "infoPlist": "Info.plist"
+    }
   }
 }

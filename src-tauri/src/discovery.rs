@@ -108,6 +108,8 @@ pub fn start(
                 let mut errs = 0;
                 let mut last = String::new();
                 for p in &targets {
+                    // 回环：同机多实例，不受本地网络权限限制
+                    let _ = sock.send_to(&bytes, ("127.0.0.1", *p));
                     if let Err(e) = sock.send_to(&bytes, ("255.255.255.255", *p)) {
                         errs += 1;
                         last = format!("port {}: {}", p, e);
@@ -163,7 +165,7 @@ pub fn start(
                     IpAddr::V4(v) => v,
                     IpAddr::V6(_) => continue,
                 };
-                if ip == Ipv4Addr::UNSPECIFIED || ip == Ipv4Addr::LOCALHOST {
+                if ip == Ipv4Addr::UNSPECIFIED {
                     continue;
                 }
                 {
