@@ -359,8 +359,10 @@ pub fn run() {
             // macOS：点关闭只隐藏窗口，应用留在后台继续收消息
             #[cfg(target_os = "macos")]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                // 隐藏成功才阻止关闭；失败则按正常关闭处理，避免窗口关不掉
+                if window.hide().is_ok() {
+                    api.prevent_close();
+                }
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (window, event);
