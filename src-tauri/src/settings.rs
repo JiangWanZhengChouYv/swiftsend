@@ -24,6 +24,9 @@ pub struct Settings {
     pub broadcast_ms: u64,
     #[serde(default)]
     pub peers: Vec<PeerRecord>,
+    /// 加入序号：首次启动生成，最小者为域管理员
+    #[serde(default)]
+    pub rank: u64,
 }
 
 impl Default for Settings {
@@ -35,6 +38,7 @@ impl Default for Settings {
             save_dir: String::new(),
             broadcast_ms: 1500,
             peers: Vec::new(),
+            rank: 0,
         }
     }
 }
@@ -118,6 +122,11 @@ pub fn load() -> Settings {
         .unwrap_or_default();
     if s.device_id.is_empty() {
         s.device_id = gen_device_id();
+        let _ = save(&s);
+    }
+    if s.rank == 0 {
+        // 首次加入：用当前时间作为序号，越早越小
+        s.rank = now_ms();
         let _ = save(&s);
     }
     s

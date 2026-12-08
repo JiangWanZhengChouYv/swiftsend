@@ -195,7 +195,7 @@ body{
       <div class="ava" id="myAva">我</div>
       <div class="who">
         <div class="n" id="myNick">—</div>
-        <div class="s">局域网直连</div>
+        <div class="s" id="domainLine">局域网直连</div>
       </div>
       <button class="gear" id="btnSettings" title="设置" aria-label="设置">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
@@ -273,6 +273,19 @@ body{
       </div>
     </section>
   </main>
+</div>
+
+<div class="overlay" id="domainModal" hidden>
+  <div class="sheet">
+    <div class="hd">转让域管理员</div>
+    <div class="bd">
+      <div style="font-size:12.5px;color:#888;line-height:1.7;margin-bottom:10px">
+        域管理员可以设定发现规则。转让后你将成为普通成员。
+      </div>
+      <div id="domainList" style="max-height:300px;overflow-y:auto"></div>
+    </div>
+    <div class="ft"><button id="domainCancel">取消</button></div>
+  </div>
 </div>
 
 <div class="overlay" id="groupModal" hidden>
@@ -737,6 +750,7 @@ async function pollPeers(){
     const ps=await inv('peers');
     S.online=ps||[];
     renderDevices(); renderConvs();
+    refreshDomain();
   }catch(e){}
 }
 
@@ -1047,6 +1061,58 @@ $('gCreate').onclick=async()=>{
 };
 $('memClose').onclick=()=>{ $('membersModal').hidden=true; };
 
+
+/* ============ 域管理员 ============ */
+async function refreshDomain(){
+  let d=null;
+  try{ d=await inv('domain_info'); }catch(e){ return; }
+  if(!d) return;
+  S.domain=d;
+  const line=$('domainLine');
+  if(d.is_owner){
+    line.textContent='你是域管理员 · 点击转让';
+    line.style.color='#07c160';
+    line.style.cursor='pointer';
+    line.onclick=openDomainTransfer;
+  }else{
+    line.textContent='管理员：'+(d.owner_nick||'—');
+    line.style.color='';
+    line.style.cursor='default';
+    line.onclick=null;
+  }
+}
+
+async function openDomainTransfer(){
+  const d=S.domain;
+  if(!d||!d.is_owner){ toast('你不是域管理员',true); return; }
+  const list=S.online.filter(p=>p.id!==S.deviceId);
+  const box=$('domainList');
+  if(!list.length){
+    box.innerHTML='<div style="text-align:center;color:#999;font-size:12.5px;padding:18px 0">当前没有其他设备</div>';
+  }else{
+    box.innerHTML='';
+    list.forEach(p=>{
+      const row=document.createElement('div');
+      row.className='memRow';
+      row.style.cursor='pointer';
+      row.innerHTML='<div class="ava">'+esc(initial(p.nick))+'</div>'+
+        '<div class="nm">'+esc(p.nick||'设备')+'</div>'+
+        '<div style="font-size:11px;color:#999">加入较晚</div>';
+      row.onclick=async()=>{
+        try{
+          await inv('domain_transfer',{targetId:p.id,targetRank:p.rank||0});
+          $('domainModal').hidden=true;
+          await refreshDomain();
+          toast('已转让给 '+(p.nick||'设备'));
+        }catch(e){ toast(String(e).replace(/^Error:\s*/,''),true); }
+      };
+      box.appendChild(row);
+    });
+  }
+  $('domainModal').hidden=false;
+}
+$('domainCancel').onclick=()=>{ $('domainModal').hidden=true; };
+
 $('btnDiscover').onclick=()=>{ renderDevices(); $('discoverModal').hidden=false; };
 $('discoverClose').onclick=()=>{ $('discoverModal').hidden=true; };
 $('btnBack').onclick=closeChat;
@@ -1175,6 +1241,7 @@ async function boot(){
 
   await refreshAll();
   await loadGroups();
+  refreshDomain();
   pollPeers();
   refreshFeed();
 

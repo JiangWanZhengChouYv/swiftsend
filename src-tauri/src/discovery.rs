@@ -27,6 +27,9 @@ pub struct Peer {
     pub ip: String,
     pub port: u16,
     pub seen: u64,
+    /// 加入序号，最小者为域管理员
+    #[serde(default)]
+    pub rank: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +39,9 @@ pub struct Packet {
     pub id: String,
     pub nick: String,
     pub port: u16,
+    /// 加入序号，最小者为域管理员
+    #[serde(default)]
+    pub rank: u64,
 }
 
 /// 检查某端口是否被占用（尝试独占绑定）。
@@ -80,6 +86,7 @@ pub fn start(
     _group: usize,
     port: u16,
     interval_ms: u64,
+    rank: u64,
 ) -> std::io::Result<(Arc<Mutex<DiscoveryState>>, Arc<AtomicBool>)> {
     let sock = UdpSocket::bind(("0.0.0.0", port))?;
     sock.set_broadcast(true)?;
@@ -98,6 +105,7 @@ pub fn start(
             id: id.clone(),
             nick: nick.clone(),
             port,
+            rank,
         };
         let bytes = serde_json::to_vec(&hello).unwrap();
         std::thread::spawn(move || {
@@ -176,6 +184,7 @@ pub fn start(
                         ip: ip.to_string(),
                         port: pkt.port,
                         seen: now_ms(),
+                        rank: pkt.rank,
                     });
                 }
                 // 收到 HELLO 就回一个 HERE（避免互相刷屏：限频 500ms）
@@ -187,6 +196,7 @@ pub fn start(
                         id: id.clone(),
                         nick: nick.clone(),
                         port,
+                        rank,
                     };
                     if let Ok(b) = serde_json::to_vec(&here) {
                         let _ = sock.send_to(&b, SocketAddr::new(IpAddr::V4(ip), pkt.port));

@@ -106,7 +106,8 @@ async fn start_discovery(id: String, nick: String, group: usize, port: u16, inte
     if let Some(stop) = STOP.get() {
         stop.store(true, Ordering::Relaxed);
     }
-    let (state, stop) = discovery::start(id.clone(), nick.clone(), group, port, interval_ms.unwrap_or(1500))
+    let rank = settings::load().rank;
+    let (state, stop) = discovery::start(id.clone(), nick.clone(), group, port, interval_ms.unwrap_or(1500), rank)
         .map_err(|e| format!("启动发现失败：{}", e))?;
     let _ = DISCOVERY.set(state);
     let _ = STOP.set(stop);
@@ -464,6 +465,54 @@ fn group_shares(group_id: String, peer_id: String) -> bool {
         .unwrap_or(false)
 }
 
+
+// ==================== 域管理 ====================
+
+#[derive(Serialize)]
+struct DomainInfo {
+    my_id: String,
+    my_rank: u64,
+    owner_id: String,
+    owner_nick: String,
+    owner_rank: u64,
+    is_owner: bool,
+}
+
+/// 域管理员 = 所有在线设备中 rank 最小者（自己参与比较）。
+#[tauri::command]
+fn domain_info() -> DomainInfo {
+    let s = settings::load();
+    let my_rank = s.rank;
+    let mut best = (s.device_id.clone(), s.nick.clone(), my_rank);
+    for p in peers() {
+        if p.rank > 0 && p.rank < best.2 {
+            best = (p.id.clone(), p.nick.clone(), p.rank);
+        }
+    }
+    DomainInfo {
+        my_id: s.device_id.clone(),
+        my_rank,
+        is_owner: best.0 == s.device_id,
+        owner_id: best.0,
+        owner_nick: best.1,
+        owner_rank: best.2,
+    }
+}
+
+/// 转让管理员：把自己的序号让到最大，接收方拿到更小的序号。
+#[tauri::command]
+fn domain_transfer(target_id: String, target_rank: u64) -> Result<(), String> {
+    let mut s = settings::load();
+    // 当前所有已知 rank 的最大值
+    let max_rank = peers().iter().map(|p| p.rank).chain(std::iter::once(s.rank)).max().unwrap_or(0);
+    if s.rank > target_rank {
+        return Err("对方加入更晚，无法转让".into());
+    }
+    let _ = target_id;
+    s.rank = max_rank + 1;
+    settings::save(&s)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -526,6 +575,8 @@ pub fn run() {
             group_remove_member,
             group_dissolve,
             group_shares,
+            domain_info,
+            domain_transfer,
             notification_granted,
             request_notification,
             set_active_peer,
