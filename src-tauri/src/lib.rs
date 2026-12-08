@@ -493,6 +493,79 @@ fn group_shares(group_id: String, peer_id: String) -> bool {
 }
 
 
+#[derive(Serialize)]
+struct Contact {
+    id: String,
+    nick: String,
+    online: bool,
+    ip: String,
+    port: u16,
+    domain: String,
+    domain_name: String,
+    last_seen: u64,
+}
+
+/// 当前所在域的标识（本地 IP 前三段）。
+fn current_domain() -> String {
+    let ip = local_ip();
+    let parts: Vec<&str> = ip.split('.').collect();
+    if parts.len() == 4 { format!("{}.{}.{}", parts[0], parts[1], parts[2]) } else { String::new() }
+}
+
+/// 记录某联系人出现在当前域（供「活跃域」展示）。
+fn touch_contact_domain(peer_id: &str) {
+    if peer_id.is_empty() { return; }
+    let dom = current_domain();
+    if dom.is_empty() { return; }
+    let mut s = settings::load();
+    let meta = s.contacts_meta.entry(peer_id.to_string()).or_default();
+    if meta.domain != dom { meta.domain = dom; }
+    meta.last_seen = settings::now_ms();
+    let _ = settings::save(&s);
+}
+
+#[tauri::command]
+fn contacts() -> Vec<Contact> {
+    let online = peers();
+    let dom = current_domain();
+    // 发现即记账：把在线设备记到当前域
+    if !dom.is_empty() && !online.is_empty() {
+        let mut st = settings::load();
+        let now = settings::now_ms();
+        for p in &online {
+            let meta = st.contacts_meta.entry(p.id.clone()).or_default();
+            if meta.domain != dom { meta.domain = dom.clone(); }
+            meta.last_seen = now;
+        }
+        let _ = settings::save(&st);
+    }
+    let s = settings::load();
+    let mut out: Vec<Contact> = s.peers.iter().map(|p| {
+        let on = online.iter().find(|x| x.id == p.id);
+        let meta = s.contacts_meta.get(&p.id).cloned().unwrap_or_default();
+        let dom = if let Some(o) = on { current_domain() } else { meta.domain.clone() };
+        Contact {
+            id: p.id.clone(),
+            nick: p.nick.clone(),
+            online: on.is_some(),
+            ip: on.map(|x| x.ip.clone()).unwrap_or_default(),
+            port: on.map(|x| x.port).unwrap_or(0),
+            domain_name: s.domains.get(&dom).cloned().unwrap_or_default(),
+            domain: dom,
+            last_seen: meta.last_seen,
+        }
+    }).collect();
+    out.sort_by(|a, b| b.online.cmp(&a.online).then(b.last_seen.cmp(&a.last_seen)));
+    out
+}
+
+#[tauri::command]
+fn rename_domain(domain: String, name: String) -> Result<(), String> {
+    let mut s = settings::load();
+    if name.trim().is_empty() { s.domains.remove(&domain); } else { s.domains.insert(domain, name.trim().to_string()); }
+    settings::save(&s)
+}
+
 /// 在线设备 (id, ip, port)，供全量同步使用。
 pub fn peers_for_sync() -> Vec<(String, String, u16)> {
     peers().into_iter().map(|p| (p.id, p.ip, p.port)).collect()
@@ -588,7 +661,11 @@ pub fn run() {
             files_size,
             has_key,
             full_sync,
+            contacts,
+            rename_domain,
             full_sync,
+            contacts,
+            rename_domain,
             notification_granted,
             request_notification,
             set_active_peer,

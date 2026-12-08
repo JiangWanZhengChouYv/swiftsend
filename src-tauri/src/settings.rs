@@ -32,6 +32,20 @@ pub struct Settings {
     pub domain_owner_id: String,
     #[serde(default)]
     pub domain_owner_nick: String,
+    /// 域自定义名称：网段 -> 名字
+    #[serde(default)]
+    pub domains: std::collections::HashMap<String, String>,
+    /// 联系人元数据：设备 id -> 最后见到的域与时间
+    #[serde(default)]
+    pub contacts_meta: std::collections::HashMap<String, ContactMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ContactMeta {
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub last_seen: u64,
 }
 
 impl Default for Settings {
@@ -46,6 +60,8 @@ impl Default for Settings {
             rank: 0,
             domain_owner_id: String::new(),
             domain_owner_nick: String::new(),
+            domains: std::collections::HashMap::new(),
+            contacts_meta: std::collections::HashMap::new(),
         }
     }
 }

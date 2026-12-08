@@ -29,6 +29,32 @@ body{
 .gear:hover{background:#e8e8e8}
 
 .convList{flex:1;overflow-y:auto}
+.contactList{flex:1;overflow-y:auto}
+.sideTabs{display:flex;border-bottom:1px solid var(--line);background:var(--side)}
+.tabBtn{
+  flex:1;border:0;background:transparent;padding:9px 0;font:inherit;font-size:12.5px;
+  color:#888;cursor:pointer;border-bottom:2px solid transparent;
+}
+.tabBtn.active{color:#07c160;border-bottom-color:#07c160;font-weight:600}
+.tabBtn:hover{background:#eee}
+.ctRow{display:flex;align-items:center;gap:10px;padding:10px 14px;cursor:pointer;position:relative}
+.ctRow:hover{background:#eee}
+.ctRow .ava{width:38px;height:38px;border-radius:5px;background:#b9b9b9;color:#fff;display:grid;place-items:center;font-size:14px;font-weight:600;flex:none;position:relative}
+.ctRow .ava .dot{position:absolute;right:-1px;bottom:-1px;width:9px;height:9px;border-radius:50%;background:#bbb;border:2px solid var(--side)}
+.ctRow .ava .dot.on{background:#07c160}
+.ctRow .mid{flex:1;min-width:0}
+.ctRow .nm{font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ctRow .meta{font-size:11px;color:#999;margin-top:2px;display:flex;gap:6px;align-items:center}
+.domainTag{
+  font-size:10.5px;color:#5a6b7c;background:#eef2f6;border-radius:3px;padding:1px 5px;cursor:pointer;
+}
+.domainTag:hover{background:#e2e9f0}
+.ctRow .del{
+  border:0;background:transparent;color:#fa5151;font-size:11.5px;cursor:pointer;
+  padding:3px 6px;border-radius:3px;opacity:0;
+}
+.ctRow:hover .del{opacity:1}
+.ctRow .del:hover{background:#fff0f0}
 .conv{display:flex;align-items:center;gap:10px;padding:11px 14px;cursor:pointer;position:relative}
 .conv:hover{background:#eee}
 .conv.active{background:var(--sel)}
@@ -219,11 +245,16 @@ body{
         </svg>
       </button>
     </div>
+    <div class="sideTabs">
+      <button class="tabBtn active" id="tabChats">消息</button>
+      <button class="tabBtn" id="tabContacts">联系人</button>
+    </div>
     <div class="convList" id="convList"></div>
+    <div class="contactList" id="contactList" hidden></div>
     <div class="sideFoot">
       <button class="footBtn" id="btnDiscover">发现设备 <b id="devCount">0</b></button>
       <button class="footBtn" id="btnNewGroup">新建群聊</button>
-      <span class="outboxBadge" id="outboxBadge" hidden></span>
+
     </div>
   </aside>
 
@@ -294,6 +325,26 @@ body{
       </div>
     </section>
   </main>
+</div>
+
+<div class="overlay" id="domainNameModal" hidden>
+  <div class="sheet">
+    <div class="hd">给这个域起个名字</div>
+    <div class="bd">
+      <div class="field">
+        <label>域（网段）</label>
+        <input id="dnDomain" type="text" readonly style="background:#f2f2f2;color:#888">
+      </div>
+      <div class="field">
+        <label>名称</label>
+        <input id="dnName" type="text" maxlength="16" placeholder="例如 家里、公司">
+      </div>
+    </div>
+    <div class="ft">
+      <button id="dnCancel">取消</button>
+      <button class="primary" id="dnSave">保存</button>
+    </div>
+  </div>
 </div>
 
 <div class="overlay" id="groupModal" hidden>
@@ -793,19 +844,11 @@ async function pollPeers(){
     renderDevices(); renderConvs();
     const line=$('domainLine');
     if(line) line.textContent='同域 '+S.online.length+' 台设备';
-    updateOutboxBadge();
+    if(currentTab==='contacts') renderContacts();
   }catch(e){}
 }
 
-async function updateOutboxBadge(){
-  try{
-    const n=await inv('outbox_count');
-    const el=$('outboxBadge');
-    if(!n){ el.hidden=true; return; }
-    el.hidden=false;
-    el.textContent='待发送 '+n;
-  }catch(e){}
-}
+
 
 let busyFeed=false;
 async function refreshFeed(){
@@ -1120,6 +1163,89 @@ $('gCreate').onclick=async()=>{
 };
 $('memClose').onclick=()=>{ $('membersModal').hidden=true; };
 
+
+
+/* ============ 联系人 ============ */
+let currentTab='chats';
+function switchTab(tab){
+  currentTab=tab;
+  $('tabChats').classList.toggle('active',tab==='chats');
+  $('tabContacts').classList.toggle('active',tab==='contacts');
+  $('convList').hidden=tab!=='chats';
+  $('contactList').hidden=tab!=='contacts';
+  if(tab==='contacts') renderContacts();
+}
+$('tabChats').onclick=()=>switchTab('chats');
+$('tabContacts').onclick=()=>switchTab('contacts');
+
+async function renderContacts(){
+  let list=[];
+  try{ list=await inv('contacts'); }catch(e){}
+  const box=$('contactList');
+  if(!list.length){
+    box.innerHTML='<div class="sideEmpty">还没有联系人<br>点「发现设备」并输入验证码添加</div>';
+    return;
+  }
+  box.innerHTML='';
+  list.forEach(c=>{
+    const el=document.createElement('div');
+    el.className='ctRow';
+    const domLabel=c.domain_name||c.domain||'未知域';
+    el.innerHTML=
+      '<div class="ava">'+esc(initial(c.nick))+'<span class="dot'+(c.online?' on':'')+'"></span></div>'+
+      '<div class="mid"><div class="nm">'+esc(c.nick||'未命名')+'</div>'+
+      '<div class="meta"><span>'+(c.online?'在线':'离线')+'</span>'+
+      (domLabel?'<span class="domainTag" data-dom="'+esc(c.domain)+'">'+esc(domLabel)+'</span>':'')+
+      '</div></div>'+
+      '<button class="del">删除</button>';
+    el.onclick=e=>{
+      if(e.target.classList.contains('del')) return;
+      if(e.target.classList.contains('domainTag')) return;
+      openChat({id:c.id,nick:c.nick,ip:c.ip,port:c.port,trusted:true});
+    };
+    el.querySelector('.domainTag')?.addEventListener('click',ev=>{
+      ev.stopPropagation();
+      openDomainName(c.domain, c.domain_name);
+    });
+    el.querySelector('.del').onclick=async ev=>{
+      ev.stopPropagation();
+      try{
+        await inv('remove_peer',{peerId:c.id});
+        delete S.unread[c.id];
+        if(S.activePeer&&S.activePeer.id===c.id) closeChat();
+        await refreshAll();
+        renderContacts();
+        toast('已删除联系人');
+      }catch(e){ toast('删除失败',true); }
+    };
+    box.appendChild(el);
+  });
+}
+
+function openDomainName(domain, name){
+  $('dnDomain').value=domain||'';
+  $('dnName').value=name||'';
+  $('domainNameModal').hidden=false;
+  setTimeout(()=>$('dnName').focus(),60);
+}
+$('dnCancel').onclick=()=>{ $('domainNameModal').hidden=true; };
+$('dnSave').onclick=async()=>{
+  try{
+    await inv('rename_domain',{domain:$('dnDomain').value, name:$('dnName').value.trim()});
+    $('domainNameModal').hidden=true;
+    renderContacts();
+    toast('已保存');
+  }catch(e){ toast('保存失败',true); }
+};
+
+/* 记录联系人出现过的域 */
+async function touchDomains(){
+  try{
+    const list=await inv('contacts');
+    // Rust 侧已在 contacts() 里维护，这里仅触发刷新
+    if(currentTab==='contacts') renderContacts();
+  }catch(e){}
+}
 
 $('btnDiscover').onclick=()=>{ renderDevices(); $('discoverModal').hidden=false; };
 $('discoverClose').onclick=()=>{ $('discoverModal').hidden=true; };

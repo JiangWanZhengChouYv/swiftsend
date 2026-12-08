@@ -412,6 +412,8 @@ fn handle_incoming(mut stream: TcpStream) {
                         crate::notify_background(&from_id, &from_nick, &text);
                     }
                 } else {
+                    // 中继深度控制：ttl=2 表示最多再经两跳
+                    let ttl = v["ttl"].as_u64().unwrap_or(2);
                     // 中继：存一份密文（收件人上线后可来取），再转发
                     store_relay(RelayItem {
                         to: to.clone(), from_id: from_id.clone(), from_nick: from_nick.clone(),
@@ -419,13 +421,17 @@ fn handle_incoming(mut stream: TcpStream) {
                         nonce: v["nonce"].as_str().unwrap_or("").to_string(),
                         msg_id: msg_id.clone(), ts,
                     });
-                    if let Some(grp) = crate::groups::get(&gid) {
-                        for m in grp.members.iter().filter(|m| m.id != from_id && m.id != my_id) {
-                            if m.ip.is_empty() || m.port == 0 { continue; }
-                            let _ = forward_relay(&m.ip, m.port, &gid, &to, &from_id, &from_nick,
-                                                   v["cipher"].as_str().unwrap_or(""),
-                                                   v["nonce"].as_str().unwrap_or(""),
-                                                   &msg_id, ts);
+                    // 深度控制：ttl 归零后不再往外扩散
+                    if ttl > 0 {
+                        if let Some(grp) = crate::groups::get(&gid) {
+                            for m in grp.members.iter().filter(|m| m.id != from_id && m.id != my_id) {
+                                let (ip, port) = fresh_addr(&m.id, &m.ip, m.port);
+                                if ip.is_empty() || port == 0 { continue; }
+                                let _ = forward_relay(&ip, port, &gid, &to, &from_id, &from_nick,
+                                                       v["cipher"].as_str().unwrap_or(""),
+                                                       v["nonce"].as_str().unwrap_or(""),
+                                                       &msg_id, ts, ttl - 1);
+                            }
                         }
                     }
                 }
@@ -1062,6 +1068,16 @@ pub fn flush_outbox(peer_id: String, ip: String, port: u16) -> Result<usize, Str
 
 // ==================== 私聊中继 ====================
 
+/// 优先用发现服务里的最新地址（换 WiFi 后 IP 会变）。
+fn fresh_addr(id: &str, fallback_ip: &str, fallback_port: u16) -> (String, u16) {
+    for (pid, ip, port) in crate::peers_for_sync() {
+        if pid == id && !ip.is_empty() && port > 0 {
+            return (ip, port);
+        }
+    }
+    (fallback_ip.to_string(), fallback_port)
+}
+
 /// 找到与某设备的共同群（用于借用群通道转发私聊）。
 fn common_group(peer_id: &str) -> Option<crate::groups::Group> {
     let my_id = shared().lock().map(|g| g.device_id.clone()).unwrap_or_default();
@@ -1073,7 +1089,7 @@ fn common_group(peer_id: &str) -> Option<crate::groups::Group> {
 
 /// 转发一条私聊中继帧给某成员。
 fn forward_relay(ip: &str, port: u16, gid: &str, to: &str, from_id: &str, from_nick: &str,
-                 cipher: &str, nonce: &str, msg_id: &str, ts: u64) -> Result<(), String> {
+                 cipher: &str, nonce: &str, msg_id: &str, ts: u64, ttl: u64) -> Result<(), String> {
     if ip.is_empty() || port == 0 { return Err("地址缺失".into()); }
     let (my_id, my_nick) = {
         let g = shared().lock().map_err(|e| e.to_string())?;
@@ -1089,7 +1105,7 @@ fn forward_relay(ip: &str, port: u16, gid: &str, to: &str, from_id: &str, from_n
     let _ = reader.read_line(&mut resp);
     let frame = serde_json::json!({
         "t":"relay_dm","group_id":gid,"to":to,"from_id":from_id,"from_nick":from_nick,
-        "cipher":cipher,"nonce":nonce,"msg_id":msg_id,"ts":ts
+        "cipher":cipher,"nonce":nonce,"msg_id":msg_id,"ts":ts,"ttl":ttl
     });
     stream.write_all(format!("{}\n", frame).as_bytes()).map_err(|e| e.to_string())?;
     let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
@@ -1110,15 +1126,16 @@ pub fn relay_dm(peer_id: &str, peer_nick: &str, text: &str) -> Result<bool, Stri
 
     let mut delivered = false;
     for m in grp.members.iter().filter(|m| m.id != my_id && m.id != peer_id) {
-        if m.ip.is_empty() || m.port == 0 { continue; }
-        if forward_relay(&m.ip, m.port, &grp.id, peer_id, &my_id, &my_nick, &cipher, &nonce, &msg_id, settings::now_ms()).is_ok() {
+        let (ip, port) = fresh_addr(&m.id, &m.ip, m.port);
+        if ip.is_empty() || port == 0 { continue; }
+        if forward_relay(&ip, port, &grp.id, peer_id, &my_id, &my_nick, &cipher, &nonce, &msg_id, settings::now_ms(), 2).is_ok() {
             delivered = true;
         }
     }
     // 对方自己在群里也可能直接连得上，顺带试一次
     if let Some(target) = grp.members.iter().find(|m| m.id == peer_id) {
         if !target.ip.is_empty() && target.port > 0 {
-            if forward_relay(&target.ip, target.port, &grp.id, peer_id, &my_id, &my_nick, &cipher, &nonce, &msg_id, settings::now_ms()).is_ok() {
+            if forward_relay(&target.ip, target.port, &grp.id, peer_id, &my_id, &my_nick, &cipher, &nonce, &msg_id, settings::now_ms(), 2).is_ok() {
                 delivered = true;
             }
         }
