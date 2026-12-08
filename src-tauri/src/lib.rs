@@ -297,6 +297,27 @@ fn notify(app: tauri::AppHandle, title: String, body: String) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
+/// 当前平台标识，供前端做平台相关提示。
+#[tauri::command]
+fn platform() -> String {
+    std::env::consts::OS.to_string()
+}
+
+/// 打开系统隐私设置中的「本地网络」面板（仅 macOS 有意义）。
+#[tauri::command]
+fn open_privacy_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    { Err("仅 macOS 支持".to_string()) }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -327,6 +348,8 @@ pub fn run() {
             chat_history,
             conversations,
             notify,
+            platform,
+            open_privacy_settings,
             clear_items,
         ])
         .run(tauri::generate_context!())
