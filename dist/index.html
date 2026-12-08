@@ -1203,13 +1203,16 @@ async function doSend(){
   }
   const on=onlineOf(S.activePeer.id);
   if(!on){ toast('对方不在线，消息将排队等待投递'); }
+  // 不在线时用已知的旧地址；Rust 端连接失败会转入中继或离线队列
+  const ip=on?on.ip:(S.activePeer.ip||'');
+  const port=on?on.port:(S.activePeer.port||0);
 
   $('msgInput').value=''; $('msgInput').style.height='38px';
   S.picked=[]; $('pickedInfo').hidden=true;
 
   try{
     await inv('send_files',{
-      peerIp:on.ip, peerPort:on.port,
+      peerIp:ip, peerPort:port,
       peerId:S.activePeer.id, peerNick:S.activePeer.nick||'',
       paths:files, text:text||null
     });

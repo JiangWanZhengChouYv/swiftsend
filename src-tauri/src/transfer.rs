@@ -550,7 +550,13 @@ pub fn send(peer_ip: String, peer_port: u16, peer_id: String, peer_nick: String,
     }
 
     std::thread::spawn(move || {
-        let mut stream = match TcpStream::connect((peer_ip.clone(), peer_port)) {
+        // 地址未知（对方从没在线过）直接走中继/离线队列，不做无意义连接
+        let conn = if peer_ip.is_empty() || peer_port == 0 {
+            Err(std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "地址未知"))
+        } else {
+            TcpStream::connect((peer_ip.clone(), peer_port))
+        };
+        let mut stream = match conn {
             Ok(s) => s,
             Err(e) => {
                 if let Ok(mut g) = items.lock() {
