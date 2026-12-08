@@ -591,6 +591,83 @@ async fn full_sync() -> Result<usize, String> {
         .map_err(|e| e.to_string())?
 }
 
+
+// ==================== 存储明细 ====================
+
+#[derive(Serialize)]
+struct StorageItem {
+    kind: String,   // dm | group | relay | other
+    id: String,
+    name: String,
+    size: u64,
+    count: usize,
+}
+
+#[derive(Serialize)]
+struct StorageInfo {
+    total: u64,
+    items: Vec<StorageItem>,
+}
+
+#[tauri::command]
+fn storage_info() -> StorageInfo {
+    let base = settings::base_dir();
+    let chats = base.join("chats");
+    let groups = groups::load_groups();
+    let s = settings::load();
+    let mut items = Vec::new();
+    let mut total = 0u64;
+
+    if let Ok(rd) = std::fs::read_dir(&chats) {
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("json") { continue; }
+            let id = path.file_stem().and_then(|x| x.to_str()).unwrap_or("").to_string();
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let count = settings::load_chat(&id).len();
+            let (kind, name) = if let Some(g) = groups.iter().find(|g| g.id == id) {
+                ("group".to_string(), g.name.clone())
+            } else if let Some(p) = s.peers.iter().find(|p| p.id == id) {
+                ("dm".to_string(), p.nick.clone())
+            } else {
+                ("dm".to_string(), id.clone())
+            };
+            total += size;
+            items.push(StorageItem { kind, id, name, size, count });
+        }
+    }
+
+    // 中继缓存
+    let relay = base.join("relay_store.json");
+    if let Ok(m) = std::fs::metadata(&relay) {
+        let n = std::fs::read_to_string(&relay).ok()
+            .and_then(|v| serde_json::from_str::<Vec<serde_json::Value>>(&v).ok())
+            .map(|v| v.len()).unwrap_or(0);
+        total += m.len();
+        items.push(StorageItem {
+            kind: "relay".into(), id: "relay".into(),
+            name: "中继密文缓存".into(), size: m.len(), count: n,
+        });
+    }
+
+    items.sort_by(|a, b| b.size.cmp(&a.size));
+    StorageInfo { total, items }
+}
+
+/// 清理某个会话的历史（保留会话本身）。
+#[tauri::command]
+fn clear_chat_history(id: String) -> Result<(), String> {
+    let p = settings::base_dir().join("chats").join(format!("{}.json", id));
+    std::fs::write(p, "[]").map_err(|e| e.to_string())
+}
+
+/// 清空中继缓存。
+#[tauri::command]
+fn clear_relay_cache() -> Result<(), String> {
+    let p = settings::base_dir().join("relay_store.json");
+    std::fs::write(p, "[]").map_err(|e| e.to_string())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -676,9 +753,15 @@ pub fn run() {
             full_sync,
             contacts,
             rename_domain,
+            storage_info,
+            clear_chat_history,
+            clear_relay_cache,
             full_sync,
             contacts,
             rename_domain,
+            storage_info,
+            clear_chat_history,
+            clear_relay_cache,
             notification_granted,
             request_notification,
             set_active_peer,

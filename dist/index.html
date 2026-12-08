@@ -124,6 +124,47 @@ body{
 .sendBtn:hover{background:#06ad56}
 .sendBtn:disabled{background:#b9e6c9;cursor:not-allowed}
 
+#settingsView{flex:1;min-width:0;background:#fff}
+.setNav{width:140px;flex:none;background:#f7f7f7;border-right:1px solid var(--line);padding:12px 8px}
+.setNavBtn{
+  display:block;width:100%;text-align:left;border:0;background:transparent;
+  padding:8px 10px;font:inherit;font-size:13px;color:#444;border-radius:5px;cursor:pointer;margin-bottom:2px;
+}
+.setNavBtn:hover{background:#ececec}
+.setNavBtn.active{background:#e3e3e3;font-weight:600}
+.setBody{flex:1;overflow-y:auto;padding:22px 26px}
+.setSection{margin-bottom:24px}
+.setSection h3{font-size:12px;color:#999;font-weight:600;margin:0 0 10px;letter-spacing:.5px}
+.setRow{display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid #f0f0f0;font-size:13.5px}
+.setRow:last-child{border-bottom:0}
+.setRow .k{width:120px;color:#555;flex:none}
+.setRow .v{flex:1;min-width:0}
+.setRow input,.setRow select{
+  width:100%;border:1px solid #ddd;border-radius:5px;padding:7px 9px;font:inherit;font-size:13px;
+  outline:none;background:#fafafa;color:var(--ink);
+}
+.setRow input:focus,.setRow select:focus{border-color:#07c160;background:#fff}
+.setBtn{
+  border:0;background:#07c160;color:#fff;border-radius:5px;padding:8px 16px;
+  font:inherit;font-size:13px;cursor:pointer;
+}
+.setBtn:hover{background:#06ad56}
+.setBtn.ghost{background:#f2f2f2;color:#444}
+.setBtn.ghost:hover{background:#e8e8e8}
+.storageTotal{
+  display:flex;align-items:baseline;gap:10px;padding:16px 18px;background:#f7f7f7;border-radius:7px;margin-bottom:16px;
+}
+.storageTotal .num{font-size:24px;font-weight:600;color:#191919}
+.storageTotal .lbl{font-size:12px;color:#999}
+.stItem{display:flex;align-items:center;gap:12px;padding:10px 2px;border-bottom:1px solid #f4f4f4;font-size:13px}
+.stItem:last-child{border-bottom:0}
+.stItem .ic{width:30px;height:30px;border-radius:5px;flex:none;display:grid;place-items:center;font-size:9px;font-weight:700;background:#eef2f6;color:#5a6b7c}
+.stItem .mid{flex:1;min-width:0}
+.stItem .nm{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stItem .meta{font-size:11px;color:#999;margin-top:1px}
+.stItem .sz{font-size:12px;color:#666;flex:none}
+.stItem .clr{border:0;background:transparent;color:#fa5151;font-size:11.5px;cursor:pointer;padding:3px 6px;border-radius:3px}
+.stItem .clr:hover{background:#fff0f0}
 .blank{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:#b2b2b2;font-size:13px}
 .blankIcon{color:#c4c4c4;margin-bottom:2px}
 
@@ -248,6 +289,7 @@ body{
     <div class="sideTabs">
       <button class="tabBtn active" id="tabChats">消息</button>
       <button class="tabBtn" id="tabContacts">联系人</button>
+      <button class="tabBtn" id="tabSettings">设置</button>
     </div>
     <div class="convList" id="convList"></div>
     <div class="contactList" id="contactList" hidden></div>
@@ -286,6 +328,16 @@ body{
         </svg>
       </button>
     </div>
+
+    <section id="settingsView" hidden style="display:flex;height:100%;min-height:0">
+      <nav class="setNav">
+        <button class="setNavBtn active" data-sec="general">通用</button>
+        <button class="setNavBtn" data-sec="storage">存储</button>
+        <button class="setNavBtn" data-sec="notify">通知</button>
+        <button class="setNavBtn" data-sec="about">关于</button>
+      </nav>
+      <div class="setBody" id="setBody"></div>
+    </section>
 
     <div class="blank" id="blankView">
       <svg class="blankIcon" width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
@@ -596,6 +648,7 @@ function renderDmRow(box,c){
 }
 
 async function openChat(peer){
+  if(currentTab!=='chats') switchTab('chats');
   S.activePeer=peer; S.activeGroup=null; S.picked=[]; S.unread[peer.id]=0;
   $('pickedInfo').hidden=true;
   $('blankView').hidden=true;
@@ -921,17 +974,7 @@ function showCtx(x,y,c){
 }
 document.addEventListener('click',()=>{ $('ctxMenu').hidden=true; });
 
-$('btnSettings').onclick=async()=>{
-  try{
-    const s=await inv('get_settings');
-    $('setNick').value=s.nick||S.nick;
-    $('setGroup').value=String(s.port_group||0);
-    $('setDir').value=s.save_dir||'';
-    const gs=await inv('list_groups');
-    $('groupHint').textContent=(gs||[]).map(g=>g.index+':'+(g.free===8?'空闲':g.free+'/8')).join('  ');
-  }catch(e){}
-  $('settingsModal').hidden=false;
-};
+$('btnSettings').onclick=()=>switchTab('settings');
 $('cancelSettings').onclick=()=>{ $('settingsModal').hidden=true; };
 $('btnTestNotify').onclick=async()=>{
   try{
@@ -959,6 +1002,7 @@ $('saveSettings').onclick=async()=>{
 async function openGroup(gid){
   const g=S.groups.find(x=>x.id===gid);
   if(!g) return;
+  if(currentTab!=='chats') switchTab('chats');
   S.activeGroup=g; S.activePeer=null; S.unread[gid]=0;
   try{ inv('set_active_peer',{peerId:gid}); }catch(e){}
   $('blankView').hidden=true;
@@ -1167,16 +1211,134 @@ $('memClose').onclick=()=>{ $('membersModal').hidden=true; };
 
 /* ============ 联系人 ============ */
 let currentTab='chats';
+let setSection='general';
+
 function switchTab(tab){
   currentTab=tab;
   $('tabChats').classList.toggle('active',tab==='chats');
   $('tabContacts').classList.toggle('active',tab==='contacts');
+  $('tabSettings').classList.toggle('active',tab==='settings');
   $('convList').hidden=tab!=='chats';
   $('contactList').hidden=tab!=='contacts';
+  $('settingsView').hidden=tab!=='settings';
+  if(tab==='settings'){
+    $('chatView').hidden=true; $('blankView').hidden=true;
+    renderSetting(setSection);
+  }else if(tab==='chats'){
+    if(!S.activePeer&&!S.activeGroup){ $('chatView').hidden=true; $('blankView').hidden=false; }
+  }
   if(tab==='contacts') renderContacts();
 }
 $('tabChats').onclick=()=>switchTab('chats');
 $('tabContacts').onclick=()=>switchTab('contacts');
+$('tabSettings').onclick=()=>switchTab('settings');
+
+document.querySelectorAll('.setNavBtn').forEach(b=>{
+  b.onclick=()=>{
+    document.querySelectorAll('.setNavBtn').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');
+    setSection=b.dataset.sec;
+    renderSetting(setSection);
+  };
+});
+
+const fmtBytes=n=>{
+  if(n<1024) return n+' B';
+  if(n<1048576) return (n/1024).toFixed(1)+' KB';
+  return (n/1048576).toFixed(2)+' MB';
+};
+
+async function renderSetting(sec){
+  const box=$('setBody');
+  if(sec==='general'){
+    let s={};
+    try{ s=await inv('get_settings'); }catch(e){}
+    box.innerHTML=
+      '<div class="setSection"><h3>基本信息</h3>'+
+      '<div class="setRow"><span class="k">昵称</span><span class="v"><input id="sgNick" type="text" maxlength="16" value="'+esc(s.nick||'')+'"></span></div>'+
+      '<div class="setRow"><span class="k">端口段</span><span class="v"><select id="sgGroup">'+
+        ['自动配置','第 1 组 · 51660','第 2 组 · 51880','第 3 组 · 51990','第 4 组 · 52660','第 5 组 · 52880','第 6 组 · 52990','第 7 组 · 53660','第 8 组 · 53880','第 9 组 · 54660','第 10 组 · 54880']
+          .map((n,i)=>'<option value="'+i+'"'+((+s.port_group||0)===i?' selected':'')+'>'+n+'</option>').join('')+
+      '</select></span></div>'+
+      '<div class="setRow"><span class="k">接收目录</span><span class="v"><input id="sgDir" type="text" placeholder="留空使用下载目录" value="'+esc(s.save_dir||'')+'"></span></div>'+
+      '</div>'+
+      '<div style="display:flex;gap:8px"><button class="setBtn" id="sgSave">保存</button></div>';
+    $('sgSave').onclick=async()=>{
+      try{
+        const cur=await inv('get_settings');
+        cur.nick=$('sgNick').value.trim()||cur.nick;
+        cur.port_group=+$('sgGroup').value;
+        cur.save_dir=$('sgDir').value.trim();
+        await inv('save_settings',{s:cur});
+        S.nick=cur.nick;
+        $('myNick').textContent=cur.nick;
+        $('myAva').textContent=initial(cur.nick);
+        toast('已保存，端口与目录重启后生效');
+      }catch(e){ toast('保存失败',true); }
+    };
+    return;
+  }
+
+  if(sec==='storage'){
+    let info={total:0,items:[]};
+    try{ info=await inv('storage_info'); }catch(e){}
+    let html='<div class="storageTotal"><span class="num">'+fmtBytes(info.total)+'</span><span class="lbl">本地总占用</span></div>';
+    if(!info.items.length){
+      html+='<div style="text-align:center;color:#999;font-size:12.5px;padding:20px 0">暂无数据</div>';
+    }else{
+      html+=info.items.map((it,i)=>{
+        const tag=it.kind==='group'?'群':(it.kind==='relay'?'缓':'私');
+        return '<div class="stItem"><div class="ic">'+tag+'</div><div class="mid">'+
+          '<div class="nm">'+esc(it.name)+'</div>'+
+          '<div class="meta">'+it.count+' 条'+(it.kind==='relay'?'密文':'消息')+'</div></div>'+
+          '<span class="sz">'+fmtBytes(it.size)+'</span>'+
+          '<button class="clr" data-i="'+i+'">清理</button></div>';
+      }).join('');
+    }
+    html+='<div style="margin-top:14px"><button class="setBtn ghost" id="stClearRelay">清空中继缓存</button></div>';
+    box.innerHTML=html;
+    box.querySelectorAll('.clr').forEach(b=>{
+      b.onclick=async()=>{
+        const it=info.items[+b.dataset.i];
+        try{
+          if(it.kind==='relay') await inv('clear_relay_cache');
+          else await inv('clear_chat_history',{id:it.id});
+          toast('已清理 '+it.name);
+          renderSetting('storage');
+        }catch(e){ toast('清理失败',true); }
+      };
+    });
+    const cr=$('stClearRelay');
+    if(cr) cr.onclick=async()=>{
+      try{ await inv('clear_relay_cache'); toast('已清空中继缓存'); renderSetting('storage'); }
+      catch(e){ toast('操作失败',true); }
+    };
+    return;
+  }
+
+  if(sec==='notify'){
+    box.innerHTML=
+      '<div class="setSection"><h3>通知</h3>'+
+      '<div class="setRow"><span class="k">系统通知</span><span class="v">窗口不在前台时，收到新消息会提醒</span></div>'+
+      '</div>'+
+      '<button class="setBtn ghost" id="snTest">发送测试通知</button>';
+    $('snTest').onclick=async()=>{
+      try{
+        await inv('notify',{title:'SwiftChat',body:'通知已开启，新消息会在这里提醒你'});
+        toast('已发送');
+      }catch(e){ toast('发送失败',true); }
+    };
+    return;
+  }
+
+  box.innerHTML=
+    '<div class="setSection"><h3>关于</h3>'+
+    '<div class="setRow"><span class="k">名称</span><span class="v">SwiftChat</span></div>'+
+    '<div class="setRow"><span class="k">版本</span><span class="v">0.2.0</span></div>'+
+    '<div class="setRow"><span class="k">模式</span><span class="v">局域网 P2P · 端到端加密 · 离线存储转发</span></div>'+
+    '</div>';
+}
+
 
 async function renderContacts(){
   let list=[];
