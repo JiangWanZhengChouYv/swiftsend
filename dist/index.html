@@ -1288,7 +1288,7 @@ async function renderSetting(sec){
         const tag=it.kind==='group'?'群':(it.kind==='relay'?'缓':'私');
         return '<div class="stItem"><div class="ic">'+tag+'</div><div class="mid">'+
           '<div class="nm">'+esc(it.name)+'</div>'+
-          '<div class="meta">'+it.count+' 条'+(it.kind==='relay'?'密文':'消息')+'</div></div>'+
+          '<div class="meta">'+esc(it.detail||'')+' · '+it.count+' 条</div></div>'+
           '<span class="sz">'+fmtBytes(it.size)+'</span>'+
           '<button class="clr" data-i="'+i+'">清理</button></div>';
       }).join('');

@@ -596,11 +596,12 @@ async fn full_sync() -> Result<usize, String> {
 
 #[derive(Serialize)]
 struct StorageItem {
-    kind: String,   // dm | group | relay | other
+    kind: String,   // dm | group | relay
     id: String,
     name: String,
     size: u64,
     count: usize,
+    detail: String,
 }
 
 #[derive(Serialize)]
@@ -618,6 +619,14 @@ fn storage_info() -> StorageInfo {
     let mut items = Vec::new();
     let mut total = 0u64;
 
+    let nick_of = |id: &str| -> String {
+        s.peers.iter().find(|p| p.id == id).map(|p| p.nick.clone())
+            .unwrap_or_else(|| {
+                if id.len() > 10 { format!("{}…", &id[..10]) } else { id.to_string() }
+            })
+    };
+
+    // 聊天记录
     if let Ok(rd) = std::fs::read_dir(&chats) {
         for e in rd.flatten() {
             let path = e.path();
@@ -625,29 +634,45 @@ fn storage_info() -> StorageInfo {
             let id = path.file_stem().and_then(|x| x.to_str()).unwrap_or("").to_string();
             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             let count = settings::load_chat(&id).len();
-            let (kind, name) = if let Some(g) = groups.iter().find(|g| g.id == id) {
-                ("group".to_string(), g.name.clone())
-            } else if let Some(p) = s.peers.iter().find(|p| p.id == id) {
-                ("dm".to_string(), p.nick.clone())
+            let (kind, name, detail) = if let Some(g) = groups.iter().find(|g| g.id == id) {
+                ("group".to_string(), g.name.clone(),
+                 format!("群聊 · {} 人", g.members.len()))
             } else {
-                ("dm".to_string(), id.clone())
+                ("dm".to_string(), nick_of(&id),
+                 format!("私聊 · {}", &id[..id.len().min(12)]))
             };
             total += size;
-            items.push(StorageItem { kind, id, name, size, count });
+            items.push(StorageItem { kind, id, name, size, count, detail });
         }
     }
 
-    // 中继缓存
-    let relay = base.join("relay_store.json");
-    if let Ok(m) = std::fs::metadata(&relay) {
-        let n = std::fs::read_to_string(&relay).ok()
-            .and_then(|v| serde_json::from_str::<Vec<serde_json::Value>>(&v).ok())
-            .map(|v| v.len()).unwrap_or(0);
-        total += m.len();
-        items.push(StorageItem {
-            kind: "relay".into(), id: "relay".into(),
-            name: "中继密文缓存".into(), size: m.len(), count: n,
-        });
+    // 中继缓存：按「发送者 → 接收者」分组
+    let relay_path = base.join("relay_store.json");
+    if let Ok(raw) = std::fs::read_to_string(&relay_path) {
+        if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
+            let mut map: std::collections::HashMap<(String, String), (usize, u64)> =
+                std::collections::HashMap::new();
+            for it in &arr {
+                let from = it["from_id"].as_str().unwrap_or("").to_string();
+                let to = it["to"].as_str().unwrap_or("").to_string();
+                let sz = it["cipher"].as_str().map(|c| c.len() as u64).unwrap_or(0);
+                let ent = map.entry((from, to)).or_insert((0, 0));
+                ent.0 += 1;
+                ent.1 += sz;
+            }
+            for ((from, to), (cnt, sz)) in map {
+                let name = format!("{} → {}", nick_of(&from), nick_of(&to));
+                total += sz;
+                items.push(StorageItem {
+                    kind: "relay".into(),
+                    id: format!("{}>{}", from, to),
+                    name,
+                    size: sz,
+                    count: cnt,
+                    detail: "代收密文，收件人上线后取走".into(),
+                });
+            }
+        }
     }
 
     items.sort_by(|a, b| b.size.cmp(&a.size));
