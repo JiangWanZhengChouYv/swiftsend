@@ -884,8 +884,8 @@ function showNextRequest(){
   }
   if(isPair){
     lines.push('<div style="text-align:center;font-size:12.5px;color:#888;line-height:1.8;margin:8px 0 10px">'+
-      '请向对方索取 6 位验证码并输入，用于确认是本人</div>');
-    lines.push('<input id="pairInput" class="pairInput" type="text" inputmode="numeric" maxlength="6" placeholder="输入验证码" autocomplete="off">');
+      '请向对方索取 6 位验证码并输入</div>');
+    lines.push('<input id="pairInput" class="pairInput" type="text" inputmode="numeric" maxlength="6" placeholder="输入对方屏幕上的码" autocomplete="off">');
     lines.push('<div id="pairErr" style="text-align:center;font-size:11.5px;color:#fa5151;height:16px;margin-top:6px"></div>');
   }else if(!isGroup){
     lines.push('<div class="fileList">'+(p.files||[]).slice(0,8).map(f=>'<div>· '+esc(f)+'</div>').join('')+
@@ -895,7 +895,7 @@ function showNextRequest(){
   $('reqFoot').innerHTML=isGroup
     ? '<button class="danger" id="reqReject">拒绝</button><button class="primary" id="reqOnce">加入群聊</button>'
     : (isPair
-      ? '<button class="danger" id="reqReject">拒绝</button><button class="primary" id="reqOnce">同意配对</button>'
+      ? '<button class="danger" id="reqReject">不一致，拒绝</button><button class="primary" id="reqOnce">同意配对</button>'
       : '<button class="danger" id="reqReject">拒绝</button><button class="primary" id="reqOnce">接收</button>');
   $('reqReject').onclick=()=>answerReq(false);
   $('reqOnce').onclick=()=>{

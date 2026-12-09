@@ -101,8 +101,12 @@ fn local_broadcasts() -> Vec<String> {
                     if sa.sa_family as i32 == libc::AF_INET {
                         let b = &*(ifa.ifa_dstaddr as *const libc::sockaddr_in);
                         let ip = std::net::Ipv4Addr::from(u32::from_be(b.sin_addr.s_addr));
-                        let s = ip.to_string();
-                        if !out.contains(&s) { out.push(s); }
+                        // 跳过自分配地址段（169.254.x.x），该网段没有真实路由
+                        if ip.octets()[0] == 169 && ip.octets()[1] == 254 { }
+                        else {
+                            let s = ip.to_string();
+                            if !out.contains(&s) { out.push(s); }
+                        }
                     }
                 }
                 cur = ifa.ifa_next;
