@@ -951,8 +951,10 @@ async function refreshAll(){
   renderConvs();
 }
 
+let groupTick=0;
 async function pollPeers(){
   try{
+    if(++groupTick % 3 === 0){ await loadGroups(); }
     const ps=await inv('peers')||[];
     const prev=new Set(S.online.map(p=>p.id));
     S.online=ps;

@@ -838,6 +838,8 @@ pub fn add_group_member(group_id: String, id: String, nick: String, ip: String, 
     crate::groups::add_member(&group_id, crate::groups::Member {
         id, nick, ip, port, role: "member".into(), last_seen: settings::now_ms(),
     })?;
+    // 立刻把最新成员表广播给全体，避免其他成员还不知道新成员
+    let _ = broadcast_members(group_id);
     Ok(())
 }
 

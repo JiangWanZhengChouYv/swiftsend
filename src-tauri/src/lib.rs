@@ -914,6 +914,13 @@ pub fn run() {
                     }
                     // 全量同步：群消息 + 中继密文
                     let _ = transfer::full_sync();
+                    // 群主定期广播成员表，让新成员尽快被所有成员知晓
+                    let my_id = settings::load().device_id;
+                    for g in groups::load_groups() {
+                        if g.owner_id == my_id {
+                            let _ = transfer::broadcast_members(g.id.clone());
+                        }
+                    }
                     std::thread::sleep(std::time::Duration::from_secs(300));
                 }
             });
