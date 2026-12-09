@@ -279,12 +279,6 @@ body{
         <div class="n" id="myNick">—</div>
         <div class="s" id="domainLine">局域网直连</div>
       </div>
-      <button class="gear" id="btnSettings" title="设置" aria-label="设置">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-          <circle cx="12" cy="12" r="3.2"/>
-          <path d="M12 2.6v2.9M12 18.5v2.9M21.4 12h-2.9M5.5 12H2.6M18.6 5.4l-2 2M7.4 16.6l-2 2M18.6 18.6l-2-2M7.4 7.4l-2-2"/>
-        </svg>
-      </button>
     </div>
     <div class="sideTabs">
       <button class="tabBtn active" id="tabChats">消息</button>
@@ -613,7 +607,7 @@ function renderConvs(){
 }
 
 function renderGroupRow(box,it){
-  const g=S.groups.find(x=>x.id===it.id)||{};
+  const g=S.groups.find(x=>x.id===it.id)||{members:[]};
   const un=S.unread[it.id]||0;
   const el=document.createElement('div');
   el.className='conv'+(S.activeGroup&&S.activeGroup.id===it.id?' active':'');
@@ -972,7 +966,7 @@ function showCtx(x,y,c){
 }
 document.addEventListener('click',()=>{ $('ctxMenu').hidden=true; });
 
-$('btnSettings').onclick=()=>switchTab('settings');
+
 $('cancelSettings').onclick=()=>{ $('settingsModal').hidden=true; };
 $('btnTestNotify').onclick=async()=>{
   try{
@@ -1152,7 +1146,13 @@ async function openInvite(){
 }
 
 async function loadGroups(){
-  try{ S.groups=await inv('group_list')||[]; }catch(e){ S.groups=[]; }
+  try{
+    S.groups=await inv('group_list')||[];
+  }catch(e){
+    S.groups=[];
+    try{ inv('log_error',{msg:'loadGroups 失败: '+String(e)}); }catch(_){}
+  }
+  try{ inv('log_error',{msg:'groups loaded: '+S.groups.length+' -> '+S.groups.map(g=>g.name).join(',')}); }catch(_){}
   renderConvs();
 }
 
@@ -1517,6 +1517,12 @@ $('permClose').onclick=()=>{
 };
 
 let booted=false;
+window.addEventListener('error',e=>{
+  try{ inv('log_error',{msg:(e.message||'')+' @'+(e.filename||'')+':'+(e.lineno||'')}); }catch(_){}
+});
+window.addEventListener('unhandledrejection',e=>{
+  try{ inv('log_error',{msg:'promise: '+String(e.reason)}); }catch(_){}
+});
 async function boot(){
   if(booted) return; booted=true;
   $('myNick').textContent='初始化…';

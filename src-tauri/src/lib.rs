@@ -491,6 +491,18 @@ fn outbox_count() -> usize { transfer::outbox_count() }
 #[tauri::command]
 fn has_key(peer_id: String) -> bool { crypto::has_key(&peer_id) }
 
+/// 前端错误落盘，便于排查界面问题。
+#[tauri::command]
+fn log_error(msg: String) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true).append(true)
+        .open(settings::base_dir().join("frontend_error.log"))
+    {
+        let _ = writeln!(f, "{} {}", settings::now_ms(), msg);
+    }
+}
+
 #[tauri::command]
 fn files_size(paths: Vec<String>) -> u64 {
     paths.iter()
@@ -775,6 +787,7 @@ pub fn run() {
             outbox_count,
             files_size,
             has_key,
+            log_error,
             full_sync,
             contacts,
             rename_domain,
