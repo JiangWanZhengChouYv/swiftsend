@@ -30,6 +30,9 @@ pub struct Peer {
     /// 加入序号，最小者为域管理员
     #[serde(default)]
     pub rank: u64,
+    /// 对方的好友 id 列表（用于画关系图）
+    #[serde(default)]
+    pub friends: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +45,9 @@ pub struct Packet {
     /// 加入序号，最小者为域管理员
     #[serde(default)]
     pub rank: u64,
+    /// 对方的好友 id 列表（用于画关系图）
+    #[serde(default)]
+    pub friends: Vec<String>,
 }
 
 /// 检查某端口是否被占用（尝试独占绑定）。
@@ -106,13 +112,17 @@ pub fn start(
             nick: nick.clone(),
             port,
             rank,
+            friends: Vec::new(),
         };
-        let bytes = serde_json::to_vec(&hello).unwrap();
         std::thread::spawn(move || {
             // 目标端口：10 组首端口 + 自己的端口，覆盖同机多实例与不同组的情况
             let mut targets: Vec<u16> = crate::config::PORT_RANGES.iter().map(|&(lo, _)| lo).collect();
             if !targets.contains(&port) { targets.push(port); }
             while !stop.load(Ordering::Relaxed) {
+                // 广播前刷新好友列表，让同域设备能拼出全局关系
+                let mut pkt = hello.clone();
+                pkt.friends = crate::settings::load().peers.iter().map(|p| p.id.clone()).collect();
+                let bytes = serde_json::to_vec(&pkt).unwrap_or_default();
                 let mut errs = 0;
                 let mut last = String::new();
                 for p in &targets {
@@ -185,6 +195,7 @@ pub fn start(
                         port: pkt.port,
                         seen: now_ms(),
                         rank: pkt.rank,
+                        friends: pkt.friends.clone(),
                     });
                 }
                 // 收到 HELLO 就回一个 HERE（避免互相刷屏：限频 500ms）
@@ -197,6 +208,7 @@ pub fn start(
                         nick: nick.clone(),
                         port,
                         rank,
+                        friends: crate::settings::load().peers.iter().map(|p| p.id.clone()).collect(),
                     };
                     if let Ok(b) = serde_json::to_vec(&here) {
                         let _ = sock.send_to(&b, SocketAddr::new(IpAddr::V4(ip), pkt.port));

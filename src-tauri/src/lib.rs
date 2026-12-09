@@ -825,6 +825,29 @@ fn graph_data() -> serde_json::Value {
         });
     }
 
+    // 别人之间的好友关系：来自各设备广播的好友列表
+    for p in &online {
+        for f in &p.friends {
+            if f == &p.id || f.is_empty() { continue; }
+            edges.push(GraphEdge {
+                from: p.id.clone(), to: f.clone(), kind: "friend".into(), count: 0,
+            });
+        }
+    }
+
+    // 去重：无向边只保留一条，friend 优先于 domain
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let mut kept: Vec<GraphEdge> = Vec::new();
+    edges.sort_by(|a, b| {
+        let rank = |k: &str| match k { "friend" => 0, "relay" => 1, _ => 2 };
+        rank(&a.kind).cmp(&rank(&b.kind))
+    });
+    for e in edges {
+        let key = if e.from <= e.to { (e.from.clone(), e.to.clone()) } else { (e.to.clone(), e.from.clone()) };
+        if seen.insert(key) { kept.push(e); }
+    }
+    let mut edges = kept;
+
     // 中继持有关系：谁缓存了「谁发给谁」的消息
     let base = settings::base_dir();
     if let Ok(raw) = std::fs::read_to_string(base.join("relay_store.json")) {
