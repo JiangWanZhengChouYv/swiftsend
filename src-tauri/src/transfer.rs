@@ -235,6 +235,28 @@ fn handle_incoming(mut stream: TcpStream) {
         return;
     }
 
+    // ---------- 匿名中继：不要求已配对，只处理密文 ----------
+    if kind == "relay_dm" {
+        process_relay_dm(&head);
+        return;
+    }
+    if kind == "relay_fetch" {
+        let to = head["to"].as_str().unwrap_or("").to_string();
+        let since = head["since"].as_u64().unwrap_or(0);
+        if !to.is_empty() {
+            for it in load_relay_for(&to, since) {
+                let frame = serde_json::json!({
+                    "t":"relay_dm","to":it.to,"from_id":it.from_id,"from_nick":it.from_nick,
+                    "cipher":it.cipher,"nonce":it.nonce,"msg_id":it.msg_id,"ts":it.ts,
+                    "replay":true
+                });
+                if stream.write_all(format!("{}\n", frame).as_bytes()).is_err() { break; }
+            }
+            let _ = stream.flush();
+        }
+        return;
+    }
+
     // ---------- 群邀请 ----------
     if kind == "group_invite" {
         if peer_id.is_empty() { return; }
@@ -402,69 +424,7 @@ fn handle_incoming(mut stream: TcpStream) {
                 let gname = crate::groups::get(&gid).map(|g| g.name).unwrap_or_else(|| "群聊".into());
                 crate::notify_background(&gid, &format!("{} · {}", gname, from_nick), &text);
             }
-            "relay_dm" => {
-                let gid = v["group_id"].as_str().unwrap_or("").to_string();
-                let to = v["to"].as_str().unwrap_or("").to_string();
-                let from_id = v["from_id"].as_str().unwrap_or("").to_string();
-                let from_nick = v["from_nick"].as_str().unwrap_or("").to_string();
-                let msg_id = v["msg_id"].as_str().unwrap_or("").to_string();
-                let ts = v["ts"].as_u64().unwrap_or_else(settings::now_ms);
-                if gid.is_empty() || to.is_empty() || from_id.is_empty() { continue; }
-                // 唯一 ID 去重
-                if !msg_id.is_empty() && !mark_seen(&msg_id) { continue; }
-
-                let my_id = shared().lock().map(|g| g.device_id.clone()).unwrap_or_default();
-                if to == my_id {
-                    // 收件人：解密并落库
-                    let cipher = v["cipher"].as_str().unwrap_or("");
-                    let nonce = v["nonce"].as_str().unwrap_or("");
-                    if let Some(text) = crate::crypto::decrypt(&from_id, cipher, nonce) {
-                        let _ = settings::append_chat(&from_id, vec![serde_json::json!({
-                            "id": new_id(), "peer_id": from_id, "dir": "in", "type": "msg",
-                            "text": text, "ts": ts, "relayed": true
-                        })]);
-                        if let Ok(mut g) = shared().lock() {
-                            g.inbox.push(ChatMsg {
-                                id: new_id(), peer_id: from_id.clone(), dir: "in".into(),
-                                text: text.clone(), ts,
-                            });
-                        }
-                        crate::notify_background(&from_id, &from_nick, &text);
-                    }
-                } else {
-                    // 消息深度：ttl=2 → 我是第 1 跳；ttl=1 → 第 2 跳；ttl=0 → 超出
-                    let ttl = v["ttl"].as_u64().unwrap_or(2);
-                    let mut holders: Vec<String> = v["holders"].as_array()
-                        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-                        .unwrap_or_default();
-                    holders.push(my_id.clone());
-                    holders.sort(); holders.dedup();
-
-                    // 严格只缓存深度 <= 2 的消息（源头在好友/好友的好友范围内）
-                    if ttl >= 1 {
-                        store_relay(RelayItem {
-                            to: to.clone(), from_id: from_id.clone(), from_nick: from_nick.clone(),
-                            cipher: v["cipher"].as_str().unwrap_or("").to_string(),
-                            nonce: v["nonce"].as_str().unwrap_or("").to_string(),
-                            msg_id: msg_id.clone(), ts, holders: holders.clone(),
-                            depth: 3 - ttl,
-                        });
-                    }
-                    // 只有还有余量才继续转发
-                    if ttl > 0 {
-                        if let Some(grp) = crate::groups::get(&gid) {
-                            for m in grp.members.iter().filter(|m| m.id != from_id && m.id != my_id) {
-                                let (ip, port) = fresh_addr(&m.id, &m.ip, m.port);
-                                if ip.is_empty() || port == 0 { continue; }
-                                let _ = forward_relay(&ip, port, &gid, &to, &from_id, &from_nick,
-                                                       v["cipher"].as_str().unwrap_or(""),
-                                                       v["nonce"].as_str().unwrap_or(""),
-                                                       &msg_id, ts, ttl - 1, &holders);
-                            }
-                        }
-                    }
-                }
-            }
+            "relay_dm" => { process_relay_dm(&v); }
             "relay_fetch" => {
                 let to = v["to"].as_str().unwrap_or("").to_string();
                 let since = v["since"].as_u64().unwrap_or(0);
@@ -1130,45 +1090,26 @@ fn fresh_addr(id: &str, fallback_ip: &str, fallback_port: u16) -> (String, u16) 
     (fallback_ip.to_string(), fallback_port)
 }
 
-/// 找到与某设备的共同群（用于借用群通道转发私聊）。
-fn common_group(peer_id: &str) -> Option<crate::groups::Group> {
-    let my_id = shared().lock().map(|g| g.device_id.clone()).unwrap_or_default();
-    crate::groups::load_groups().into_iter().find(|g| {
-        g.members.iter().any(|m| m.id == peer_id)
-            && g.members.iter().any(|m| m.id == my_id)
-    })
-}
-
 /// 转发一条私聊中继帧给某成员。
-fn forward_relay(ip: &str, port: u16, gid: &str, to: &str, from_id: &str, from_nick: &str,
+fn forward_relay(ip: &str, port: u16, _gid: &str, to: &str, from_id: &str, from_nick: &str,
                  cipher: &str, nonce: &str, msg_id: &str, ts: u64, ttl: u64,
                  holders: &[String]) -> Result<(), String> {
     if ip.is_empty() || port == 0 { return Err("地址缺失".into()); }
-    let (my_id, my_nick) = {
-        let g = shared().lock().map_err(|e| e.to_string())?;
-        (g.device_id.clone(), g.nick.clone())
-    };
     let mut stream = TcpStream::connect((ip, port)).map_err(|e| e.to_string())?;
     stream.set_nodelay(true).ok();
-    stream.set_read_timeout(Some(Duration::from_secs(4))).ok();
-    let hello = serde_json::json!({"t":"send","id":my_id,"nick":my_nick,"pub":crate::crypto::my_public(),"files":[]});
-    stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-    let mut resp = String::new();
-    let _ = reader.read_line(&mut resp);
+    stream.set_write_timeout(Some(Duration::from_secs(4))).ok();
+    // 首帧即中继请求：接收方无需认识我，也不需要配对
     let frame = serde_json::json!({
-        "t":"relay_dm","group_id":gid,"to":to,"from_id":from_id,"from_nick":from_nick,
+        "t":"relay_dm","to":to,"from_id":from_id,"from_nick":from_nick,
         "cipher":cipher,"nonce":nonce,"msg_id":msg_id,"ts":ts,"ttl":ttl,"holders":holders
     });
     stream.write_all(format!("{}\n", frame).as_bytes()).map_err(|e| e.to_string())?;
-    let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
     let _ = stream.flush();
+    let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
     Ok(())
 }
 
-/// 通过共同群把私聊密文交给群成员转发；返回是否已投出。
 pub fn relay_dm(peer_id: &str, peer_nick: &str, text: &str) -> Result<bool, String> {
-    let grp = match common_group(peer_id) { Some(g) => g, None => return Ok(false) };
     let (my_id, my_nick) = {
         let g = shared().lock().map_err(|e| e.to_string())?;
         (g.device_id.clone(), g.nick.clone())
@@ -1176,21 +1117,23 @@ pub fn relay_dm(peer_id: &str, peer_nick: &str, text: &str) -> Result<bool, Stri
     let (cipher, nonce) = crate::crypto::encrypt(peer_id, text).ok_or("缺少对方密钥，无法加密中继")?;
     let msg_id = format!("r{}-{}", settings::now_ms(), new_id());
     mark_seen(&msg_id);
-
+    let now = settings::now_ms();
     let mut delivered = false;
-    for m in grp.members.iter().filter(|m| m.id != my_id && m.id != peer_id) {
-        let (ip, port) = fresh_addr(&m.id, &m.ip, m.port);
-        if ip.is_empty() || port == 0 { continue; }
-        if forward_relay(&ip, port, &grp.id, peer_id, &my_id, &my_nick, &cipher, &nonce, &msg_id, settings::now_ms(), 2, &[my_id.clone()]).is_ok() {
+
+    // 交给同域所有在线设备代收，TTL=2 限制扩散深度
+    for (pid, ip, port) in crate::peers_for_sync() {
+        if pid == peer_id || pid == my_id { continue; }
+        if forward_relay(&ip, port, "", peer_id, &my_id, &my_nick,
+                         &cipher, &nonce, &msg_id, now, 1, &[my_id.clone()]).is_ok() {
             delivered = true;
         }
     }
-    // 对方自己在群里也可能直接连得上，顺带试一次
-    if let Some(target) = grp.members.iter().find(|m| m.id == peer_id) {
-        if !target.ip.is_empty() && target.port > 0 {
-            if forward_relay(&target.ip, target.port, &grp.id, peer_id, &my_id, &my_nick, &cipher, &nonce, &msg_id, settings::now_ms(), 2, &[my_id.clone()]).is_ok() {
-                delivered = true;
-            }
+    // 收件人若恰好在线，直接送
+    for (pid, ip, port) in crate::peers_for_sync() {
+        if pid != peer_id { continue; }
+        if forward_relay(&ip, port, "", peer_id, &my_id, &my_nick,
+                         &cipher, &nonce, &msg_id, now, 1, &[my_id.clone()]).is_ok() {
+            delivered = true;
         }
     }
     let _ = peer_nick;
@@ -1256,22 +1199,17 @@ fn load_relay_for(to: &str, since: u64) -> Vec<RelayItem> {
 
 /// 向某设备拉取发给我的中继密文。
 fn pull_relay(ip: &str, port: u16, peer_id: &str, my_id: &str, my_nick: &str, since: u64) -> Result<(usize, Vec<String>), String> {
+    let _ = (peer_id, my_nick);
     let mut stream = TcpStream::connect((ip, port)).map_err(|e| e.to_string())?;
     stream.set_nodelay(true).ok();
     stream.set_read_timeout(Some(Duration::from_secs(8))).ok();
-    let hello = serde_json::json!({"t":"send","id":my_id,"nick":my_nick,"pub":crate::crypto::my_public(),"files":[]});
-    stream.write_all(format!("{}\n", hello).as_bytes()).map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-    let mut resp = String::new();
-    let _ = reader.read_line(&mut resp);
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(resp.trim()) {
-        if let Some(pk) = v["pub"].as_str() { crate::crypto::remember_peer(peer_id, pk); }
-    }
+
+    // 首帧就是取件请求，接收方无需认识我
     let req = serde_json::json!({"t":"relay_fetch","to":my_id,"since":since});
     stream.write_all(format!("{}\n", req).as_bytes()).map_err(|e| e.to_string())?;
-    let _ = stream.write_all(b"{\"t\":\"bye\"}\n");
     let _ = stream.flush();
 
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut got = 0usize;
     let mut holders: Vec<String> = Vec::new();
     loop {
@@ -1279,7 +1217,6 @@ fn pull_relay(ip: &str, port: u16, peer_id: &str, my_id: &str, my_nick: &str, si
         match reader.read_line(&mut line) { Ok(0) | Err(_) => break, Ok(_) => {} }
         let v: serde_json::Value = match serde_json::from_str(line.trim()) { Ok(v) => v, Err(_) => break };
         if v["t"].as_str() != Some("relay_dm") { continue; }
-        // 收集持有者，供继续遍历
         if let Some(arr) = v["holders"].as_array() {
             for h in arr {
                 if let Some(s2) = h.as_str() {
@@ -1341,4 +1278,62 @@ pub fn full_sync() -> Result<usize, String> {
         }
     }
     Ok(total)
+}
+
+
+/// 处理一条私聊中继（缓存 / 转发 / 收件人解密），不依赖配对关系。
+fn process_relay_dm(v: &serde_json::Value) {
+    let to = v["to"].as_str().unwrap_or("").to_string();
+    let from_id = v["from_id"].as_str().unwrap_or("").to_string();
+    let from_nick = v["from_nick"].as_str().unwrap_or("").to_string();
+    let msg_id = v["msg_id"].as_str().unwrap_or("").to_string();
+    let ts = v["ts"].as_u64().unwrap_or_else(settings::now_ms);
+    if to.is_empty() || from_id.is_empty() { return; }
+    if !msg_id.is_empty() && !mark_seen(&msg_id) { return; }
+
+    let my_id = shared().lock().map(|g| g.device_id.clone()).unwrap_or_default();
+    let cipher = v["cipher"].as_str().unwrap_or("");
+    let nonce = v["nonce"].as_str().unwrap_or("");
+
+    if to == my_id {
+        // 收件人：解密落库并通知
+        if let Some(text) = crate::crypto::decrypt(&from_id, cipher, nonce) {
+            let _ = settings::append_chat(&from_id, vec![serde_json::json!({
+                "id": new_id(), "peer_id": from_id, "dir": "in", "type": "msg",
+                "text": text, "ts": ts, "relayed": true
+            })]);
+            if let Ok(mut g) = shared().lock() {
+                g.inbox.push(ChatMsg {
+                    id: new_id(), peer_id: from_id.clone(), dir: "in".into(),
+                    text: text.clone(), ts,
+                });
+            }
+            crate::notify_background(&from_id, &from_nick, &text);
+        }
+        return;
+    }
+
+    // 中继者：缓存密文（深度 <2 才存）并按剩余深度继续扩散
+    let ttl = v["ttl"].as_u64().unwrap_or(1);
+    let mut holders: Vec<String> = v["holders"].as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    holders.push(my_id.clone());
+    holders.sort(); holders.dedup();
+
+    if ttl >= 1 {
+        store_relay(RelayItem {
+            to: to.clone(), from_id: from_id.clone(), from_nick: from_nick.clone(),
+            cipher: cipher.to_string(), nonce: nonce.to_string(),
+            msg_id: msg_id.clone(), ts, holders: holders.clone(),
+            depth: 2 - ttl,
+        });
+    }
+    if ttl > 0 {
+        for (pid, ip, port) in crate::peers_for_sync() {
+            if pid == from_id || pid == my_id || pid == to { continue; }
+            let _ = forward_relay(&ip, port, "", &to, &from_id, &from_nick,
+                                   cipher, nonce, &msg_id, ts, ttl - 1, &holders);
+        }
+    }
 }
