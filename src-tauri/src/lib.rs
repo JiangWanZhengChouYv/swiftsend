@@ -1,5 +1,6 @@
 mod config;
 mod crypto;
+mod runtime;
 mod discovery;
 mod groups;
 mod settings;
@@ -11,9 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Manager;
 
-static DISCOVERY: OnceLock<Arc<Mutex<DiscoveryState>>> = OnceLock::new();
-static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-static SELF: OnceLock<(String, String, usize, u16)> = OnceLock::new();
+use runtime::{DISCOVERY, SELF, STOP};
 
 #[derive(Debug, Serialize)]
 pub struct GroupInfo {
@@ -108,11 +107,8 @@ async fn start_discovery(id: String, nick: String, group: usize, port: u16, inte
         stop.store(true, Ordering::Relaxed);
     }
     let rank = settings::load().rank;
-    let (state, stop) = discovery::start(id.clone(), nick.clone(), group, port, interval_ms.unwrap_or(1500), rank)
+    let _ = runtime::start_discovery(id.clone(), nick.clone(), group, port, interval_ms.unwrap_or(1500), rank)
         .map_err(|e| format!("启动发现失败：{}", e))?;
-    let _ = DISCOVERY.set(state);
-    let _ = STOP.set(stop);
-    let _ = SELF.set((id, nick, group, port));
     Ok(())
 }
 
@@ -327,7 +323,13 @@ fn nlog(msg: &str) {
 /// 窗口是否在前台，由 WindowEvent::Focused 维护（比 is_focused() 可靠）。
 static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(true);
 
+/// 提供给 transfer 模块的入口：统一走平台注册的实现。
 pub fn notify_background(peer_id: &str, title: &str, body: &str) {
+    runtime::notify(peer_id, title, body);
+}
+
+/// 桌面端通知实现（由 setup 注册到 runtime）。
+fn tauri_notify_impl(peer_id: &str, title: &str, body: &str) {
     let app = match APP.get() { Some(a) => a, None => { nlog("APP 未初始化"); return } };
     let focused = WINDOW_FOCUSED.load(Ordering::Relaxed);
     let visible = app
@@ -678,7 +680,7 @@ fn rename_domain(domain: String, name: String) -> Result<(), String> {
 
 /// 在线设备 (id, ip, port)，供全量同步使用。
 pub fn peers_for_sync() -> Vec<(String, String, u16)> {
-    peers().into_iter().map(|p| (p.id, p.ip, p.port)).collect()
+    runtime::peers_for_sync()
 }
 
 #[tauri::command]
@@ -897,6 +899,10 @@ pub fn run() {
             let _ = APP.set(app.handle().clone());
             // 首次启动生成长期密钥对
             let _ = crypto::load_keys();
+            // 注册桌面端通知实现
+            runtime::set_notify(Box::new(|peer_id, title, body| {
+                tauri_notify_impl(peer_id, title, body);
+            }));
             // 后台巡检：补公钥 + 定期全量对账（每人都是数据节点）
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_secs(10));

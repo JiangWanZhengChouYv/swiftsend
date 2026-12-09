@@ -127,7 +127,7 @@ fn is_trusted(peer_id: &str) -> bool {
     settings::load().peers.iter().any(|p| p.id == peer_id && p.trusted)
 }
 
-fn mark_trusted(peer_id: &str, nick: &str, ip: &str, port: u16) {
+pub fn mark_trusted(peer_id: &str, nick: &str, ip: &str, port: u16) {
     let mut s = settings::load();
     settings::upsert_peer(&mut s, settings::PeerRecord {
         id: peer_id.to_string(),

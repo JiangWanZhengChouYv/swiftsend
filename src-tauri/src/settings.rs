@@ -83,6 +83,10 @@ impl Default for Settings {
 }
 
 pub fn base_dir() -> PathBuf {
+    // iOS 由 Swift 指定沙盒内目录
+    if let Ok(d) = std::env::var("SWIFTCHAT_DATA_DIR") {
+        if !d.trim().is_empty() { return PathBuf::from(d); }
+    }
     let base = std::env::var("APPDATA")
         .or_else(|_| std::env::var("HOME"))
         .unwrap_or_else(|_| ".".to_string());
