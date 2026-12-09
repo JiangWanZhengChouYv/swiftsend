@@ -621,21 +621,29 @@ fn domains() -> Vec<DomainView> {
     let s = settings::load();
     let online = peers();
     let cur = current_domain();
+    let my_id = s.device_id.clone();
+    let my_nick = s.nick.clone();
+    let now = settings::now_ms();
     let mut out: Vec<DomainView> = s.domain_history.iter().map(|(id, rec)| {
-        let mut ps: Vec<DomainPeer> = rec.peers.iter().map(|pid| {
+        // 域成员包含自己；昵称优先取发现列表（未配对也能显示）
+        let mut ps: Vec<DomainPeer> = Vec::new();
+        ps.push(DomainPeer {
+            id: my_id.clone(), nick: my_nick.clone(), online: true, last_seen: now,
+        });
+        for pid in rec.peers.iter().filter(|p| **p != my_id) {
             let on = online.iter().find(|x| &x.id == pid);
-            let nick = s.peers.iter().find(|p| &p.id == pid)
-                .map(|p| p.nick.clone())
+            let nick = on.map(|x| x.nick.clone())
+                .or_else(|| s.peers.iter().find(|p| &p.id == pid).map(|p| p.nick.clone()))
                 .unwrap_or_else(|| {
                     if pid.len() > 10 { format!("{}…", &pid[..10]) } else { pid.clone() }
                 });
-            DomainPeer {
+            ps.push(DomainPeer {
                 id: pid.clone(),
                 nick,
                 online: on.is_some(),
                 last_seen: s.contacts_meta.get(pid).map(|m| m.last_seen).unwrap_or(0),
-            }
-        }).collect();
+            });
+        }
         ps.sort_by(|a, b| b.online.cmp(&a.online).then(b.last_seen.cmp(&a.last_seen)));
         let custom = s.domains.get(id).cloned().unwrap_or_default();
         DomainView {

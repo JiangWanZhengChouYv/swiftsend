@@ -1343,8 +1343,8 @@ function renderDomainDetail(d){
     const col=avaColor(p.nick);
     return '<div class="domPeer"><div class="ava" style="background:'+col+'">'+esc(initial(p.nick))+
       '<span class="dot'+(p.online?' on':'')+'"></span></div>'+
-      '<div class="mid"><div class="nm">'+esc(p.nick)+'</div>'+
-      '<div class="meta">'+(p.online?'在线':'最后 '+convTime(p.last_seen))+'</div></div></div>';
+      '<div class="mid"><div class="nm">'+esc(p.nick)+(p.id===S.deviceId?'（我）':'')+'</div>'+
+      '<div class="meta">'+(p.id===S.deviceId?'本机':(p.online?'在线':'最后 '+convTime(p.last_seen)))+'</div></div></div>';
   }).join('');
 }
 
