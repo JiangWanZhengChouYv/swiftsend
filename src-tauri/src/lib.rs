@@ -550,21 +550,31 @@ fn touch_contact_domain(peer_id: &str) {
     let _ = settings::save(&s);
 }
 
-#[tauri::command]
-fn contacts() -> Vec<Contact> {
+/// 把当前在线设备记入当前域的档案（发现即记账）。
+fn touch_domain_history() {
     let online = peers();
     let dom = current_domain();
-    // 发现即记账：把在线设备记到当前域
-    if !dom.is_empty() && !online.is_empty() {
-        let mut st = settings::load();
-        let now = settings::now_ms();
-        for p in &online {
-            let meta = st.contacts_meta.entry(p.id.clone()).or_default();
-            if meta.domain != dom { meta.domain = dom.clone(); }
-            meta.last_seen = now;
-        }
-        let _ = settings::save(&st);
+    if dom.is_empty() || online.is_empty() { return; }
+    let mut st = settings::load();
+    let now = settings::now_ms();
+    for p in &online {
+        let meta = st.contacts_meta.entry(p.id.clone()).or_default();
+        if meta.domain != dom { meta.domain = dom.clone(); }
+        meta.last_seen = now;
     }
+    let rec = st.domain_history.entry(dom.clone()).or_default();
+    if rec.first_seen == 0 { rec.first_seen = now; }
+    rec.last_seen = now;
+    for p in &online {
+        if !rec.peers.contains(&p.id) { rec.peers.push(p.id.clone()); }
+    }
+    let _ = settings::save(&st);
+}
+
+#[tauri::command]
+fn contacts() -> Vec<Contact> {
+    touch_domain_history();
+    let online = peers();
     let s = settings::load();
     let mut out: Vec<Contact> = s.peers.iter().map(|p| {
         let on = online.iter().find(|x| x.id == p.id);
@@ -582,6 +592,63 @@ fn contacts() -> Vec<Contact> {
         }
     }).collect();
     out.sort_by(|a, b| b.online.cmp(&a.online).then(b.last_seen.cmp(&a.last_seen)));
+    out
+}
+
+#[derive(Serialize)]
+struct DomainPeer {
+    id: String,
+    nick: String,
+    online: bool,
+    last_seen: u64,
+}
+
+#[derive(Serialize)]
+struct DomainView {
+    id: String,
+    name: String,
+    custom: bool,
+    peers: Vec<DomainPeer>,
+    first_seen: u64,
+    last_seen: u64,
+    is_current: bool,
+}
+
+/// 所有进过的域及其中见过的人。
+#[tauri::command]
+fn domains() -> Vec<DomainView> {
+    touch_domain_history();
+    let s = settings::load();
+    let online = peers();
+    let cur = current_domain();
+    let mut out: Vec<DomainView> = s.domain_history.iter().map(|(id, rec)| {
+        let mut ps: Vec<DomainPeer> = rec.peers.iter().map(|pid| {
+            let on = online.iter().find(|x| &x.id == pid);
+            let nick = s.peers.iter().find(|p| &p.id == pid)
+                .map(|p| p.nick.clone())
+                .unwrap_or_else(|| {
+                    if pid.len() > 10 { format!("{}…", &pid[..10]) } else { pid.clone() }
+                });
+            DomainPeer {
+                id: pid.clone(),
+                nick,
+                online: on.is_some(),
+                last_seen: s.contacts_meta.get(pid).map(|m| m.last_seen).unwrap_or(0),
+            }
+        }).collect();
+        ps.sort_by(|a, b| b.online.cmp(&a.online).then(b.last_seen.cmp(&a.last_seen)));
+        let custom = s.domains.get(id).cloned().unwrap_or_default();
+        DomainView {
+            id: id.clone(),
+            name: if custom.is_empty() { id.clone() } else { custom.clone() },
+            custom: !custom.is_empty(),
+            peers: ps,
+            first_seen: rec.first_seen,
+            last_seen: rec.last_seen,
+            is_current: *id == cur,
+        }
+    }).collect();
+    out.sort_by(|a, b| b.is_current.cmp(&a.is_current).then(b.last_seen.cmp(&a.last_seen)));
     out
 }
 
@@ -792,12 +859,14 @@ pub fn run() {
             full_sync,
             contacts,
             rename_domain,
+            domains,
             storage_info,
             clear_chat_history,
             clear_relay_cache,
             full_sync,
             contacts,
             rename_domain,
+            domains,
             storage_info,
             clear_chat_history,
             clear_relay_cache,

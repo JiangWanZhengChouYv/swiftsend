@@ -38,6 +38,21 @@ pub struct Settings {
     /// 联系人元数据：设备 id -> 最后见到的域与时间
     #[serde(default)]
     pub contacts_meta: std::collections::HashMap<String, ContactMeta>,
+    /// 域历史：网段 -> 见过的设备与时间
+    #[serde(default)]
+    pub domain_history: std::collections::HashMap<String, DomainRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DomainRecord {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub peers: Vec<String>,
+    #[serde(default)]
+    pub first_seen: u64,
+    #[serde(default)]
+    pub last_seen: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -62,6 +77,7 @@ impl Default for Settings {
             domain_owner_nick: String::new(),
             domains: std::collections::HashMap::new(),
             contacts_meta: std::collections::HashMap::new(),
+            domain_history: std::collections::HashMap::new(),
         }
     }
 }

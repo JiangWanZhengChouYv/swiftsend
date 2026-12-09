@@ -45,6 +45,27 @@ body{
 .setItem.active{background:#d9d9d9}
 .setItem .si{width:18px;display:grid;place-items:center;color:#666}
 .domainLine{font-size:11px;color:#999;text-align:center;padding:0 0 8px}
+.domainList{flex:1;overflow-y:auto;padding:6px 0}
+.domRow{display:flex;align-items:center;gap:10px;padding:11px 16px;cursor:pointer}
+.domRow:hover{background:#e2e2e2}
+.domRow.active{background:#d9d9d9}
+.domRow .di{width:34px;height:34px;border-radius:6px;background:#dfe8f2;color:#4a6b8a;display:grid;place-items:center;flex:none}
+.domRow .mid{flex:1;min-width:0}
+.domRow .nm{font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.domRow .meta{font-size:11px;color:#999;margin-top:1px}
+.domRow .cur{font-size:10px;color:#07c160;background:#e8f7ee;border-radius:3px;padding:1px 5px;flex:none}
+.domHead{height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid #dedede;background:#f7f7f7;font-size:14.5px;font-weight:600}
+.domSub{font-size:12px;color:#999;font-weight:400}
+.domBody{flex:1;overflow-y:auto;padding:14px 20px}
+.domPeer{display:flex;align-items:center;gap:11px;padding:11px 0;border-bottom:1px solid #f2f2f2}
+.domPeer:last-child{border-bottom:0}
+.domPeer .ava{width:38px;height:38px;border-radius:5px;color:#fff;display:grid;place-items:center;font-size:14px;font-weight:600;flex:none;position:relative}
+.domPeer .ava .dot{position:absolute;right:-1px;bottom:-1px;width:9px;height:9px;border-radius:50%;background:#bbb;border:2px solid #fff}
+.domPeer .ava .dot.on{background:#07c160}
+.domPeer .mid{flex:1;min-width:0}
+.domPeer .nm{font-size:13.5px}
+.domPeer .meta{font-size:11px;color:#999;margin-top:1px}
+.domEmpty{text-align:center;color:#999;font-size:12.5px;padding:40px 0}
 
 .sideHead .ava{width:34px;height:34px;border-radius:5px;background:#c9c9c9;color:#fff;display:grid;place-items:center;font-size:14px;font-weight:600;flex:none}
 .sideHead .who{flex:1;min-width:0}
@@ -318,6 +339,11 @@ body{
         <circle cx="12" cy="8" r="3.4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>
       </svg>
     </button>
+    <button class="railBtn" id="railDomains" title="域" aria-label="域">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/>
+      </svg>
+    </button>
     <div class="railGap"></div>
     <button class="railBtn" id="railSettings" title="设置" aria-label="设置">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
@@ -332,6 +358,7 @@ body{
     <div class="convList" id="convList"></div>
     <div class="contactList" id="contactList" hidden></div>
     <div class="setList" id="setList" hidden></div>
+    <div class="domainList" id="domainList" hidden></div>
     <div class="sideFoot">
       <div class="domainLine" id="domainLine">局域网直连</div>
       <button class="footBtn" id="btnDiscover">发现设备 <b id="devCount">0</b></button>
@@ -367,6 +394,11 @@ body{
         </svg>
       </button>
     </div>
+
+    <section id="domainView" hidden style="flex:1;min-width:0;background:#fff;display:flex;flex-direction:column">
+      <div class="domHead"><span id="domTitle">域</span><span class="domSub" id="domSub"></span></div>
+      <div class="domBody" id="domBody"></div>
+    </section>
 
     <section id="settingsView" hidden style="display:flex;flex-direction:column;height:100%;min-height:0">
       <div class="setBody" id="setBody"></div>
@@ -552,7 +584,7 @@ const inv=(cmd,args)=>{const api=window.__TAURI_INTERNALS__||window.__TAURI__;re
 const S={
   deviceId:'', nick:'', group:0, port:0, saveDir:'',
   peers:[], online:[], convs:[], groups:[],
-  activeGroup:null, groupMsgs:[], search:'',
+  activeGroup:null, groupMsgs:[], search:'', domainList:[],
   activePeer:null, msgs:[], picked:[],
   unread:{}, reqQueue:[], curReq:null, pairPeer:null,
   transferIndex:{}
@@ -1260,6 +1292,62 @@ $('memClose').onclick=()=>{ $('membersModal').hidden=true; };
 
 
 
+
+/* ============ 域 ============ */
+let curDomain=null;
+
+async function renderDomains(){
+  let list=[];
+  try{ list=await inv('domains'); }catch(e){}
+  S.domainList=list||[];
+  const box=$('domainList');
+  if(!list.length){
+    box.innerHTML='<div class="sideEmpty">还没有记录到任何域<br>连接过局域网后会出现在这里</div>';
+    $('domBody').innerHTML='<div class="domEmpty">选择一个域查看成员</div>';
+    $('domTitle').textContent='域';
+    $('domSub').textContent='';
+    return;
+  }
+  box.innerHTML='';
+  list.forEach(d=>{
+    const el=document.createElement('div');
+    el.className='domRow'+(curDomain===d.id?' active':'');
+    el.innerHTML='<div class="di"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg></div>'+
+      '<div class="mid"><div class="nm">'+esc(d.name)+'</div>'+
+      '<div class="meta">'+d.peers.length+' 人 · '+(d.is_current?'当前':'最近 '+convTime(d.last_seen))+'</div></div>'+
+      (d.is_current?'<span class="cur">当前</span>':'');
+    el.onclick=()=>{ curDomain=d.id; renderDomains(); renderDomainDetail(d); };
+    box.appendChild(el);
+  });
+  // 默认选中当前域
+  if(!curDomain){
+    const cur=list.find(d=>d.is_current)||list[0];
+    curDomain=cur.id;
+    renderDomainDetail(cur);
+    renderDomains();
+  }else{
+    const sel=list.find(d=>d.id===curDomain);
+    if(sel) renderDomainDetail(sel);
+  }
+}
+
+function renderDomainDetail(d){
+  $('domTitle').textContent=d.name;
+  $('domSub').textContent=d.peers.length+' 人 · 网段 '+d.id;
+  const box=$('domBody');
+  if(!d.peers.length){
+    box.innerHTML='<div class="domEmpty">这个域还没有记录到设备</div>';
+    return;
+  }
+  box.innerHTML=d.peers.map(p=>{
+    const col=avaColor(p.nick);
+    return '<div class="domPeer"><div class="ava" style="background:'+col+'">'+esc(initial(p.nick))+
+      '<span class="dot'+(p.online?' on':'')+'"></span></div>'+
+      '<div class="mid"><div class="nm">'+esc(p.nick)+'</div>'+
+      '<div class="meta">'+(p.online?'在线':'最后 '+convTime(p.last_seen))+'</div></div></div>';
+  }).join('');
+}
+
 /* ============ 联系人 ============ */
 let currentTab='chats';
 let setSection='general';
@@ -1286,26 +1374,31 @@ function switchTab(tab){
   currentTab=tab;
   $('railChats').classList.toggle('active',tab==='chats');
   $('railContacts').classList.toggle('active',tab==='contacts');
+  $('railDomains').classList.toggle('active',tab==='domains');
   $('railSettings').classList.toggle('active',tab==='settings');
   $('convList').hidden=tab!=='chats';
   $('contactList').hidden=tab!=='contacts';
+  $('domainList').hidden=tab!=='domains';
   $('setList').hidden=tab!=='settings';
   $('settingsView').hidden=tab!=='settings';
+  $('domainView').hidden=tab!=='domains';
 
   if(tab==='settings'){
     $('chatView').hidden=true; $('blankView').hidden=true;
     renderSetList(); renderSetting(setSection);
   }else if(tab==='chats'){
     if(!S.activePeer&&!S.activeGroup){ $('chatView').hidden=true; $('blankView').hidden=false; }
-  }else if(tab==='contacts'){
+  }else{
     $('chatView').hidden=true; $('blankView').hidden=true;
   }
   if(tab==='contacts') renderContacts();
+  if(tab==='domains') renderDomains();
 }
 
 $('railChats').onclick=()=>switchTab('chats');
 $('railContacts').onclick=()=>switchTab('contacts');
 $('railSettings').onclick=()=>switchTab('settings');
+$('railDomains').onclick=()=>switchTab('domains');
 
 $('searchInput').oninput=e=>{
   S.search=e.target.value;
@@ -1628,6 +1721,9 @@ async function boot(){
   await refreshAll();
   await loadGroups();
   pollPeers();
+  // 定期把当前域与在线设备记账，供「域」页面展示
+  setTimeout(()=>{ inv('domains').catch(()=>{}); }, 6000);
+  setInterval(()=>{ inv('domains').catch(()=>{}); }, 60000);
   refreshFeed();
 
   setInterval(pollPeers,2000);
