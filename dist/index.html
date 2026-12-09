@@ -1295,15 +1295,15 @@ $('memClose').onclick=()=>{ $('membersModal').hidden=true; };
 
 
 function drawGraph(g){
-  const W=580,H=440,cx=W/2,cy=H/2,R=Math.min(150, 60+g.nodes.length*14);
-  const others=(g.nodes||[]).filter(n=>n.kind!=='self');
+  const W=580,H=440,cx=W/2,cy=H/2;
+  // 所有节点（含自己）均匀分布在圆周上，节点少时自然成三角形/多边形
+  const all=(g.nodes||[]).slice();
+  const R=Math.min(160, 70+all.length*10);
   const pos={};
-  others.forEach((n,i)=>{
-    const a=(i/Math.max(others.length,1))*2*Math.PI - Math.PI/2;
+  all.forEach((n,i)=>{
+    const a=(i/Math.max(all.length,1))*2*Math.PI - Math.PI/2;
     pos[n.id]={x:cx+R*Math.cos(a), y:cy+R*Math.sin(a)};
   });
-  const self=(g.nodes||[]).find(n=>n.kind==='self');
-  if(self) pos[self.id]={x:cx,y:cy};
 
   const COL={friend:'#b9c6d4',domain:'#dcdcdc',relay:'#4a90d9'};
   let svg='<svg width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'">';
