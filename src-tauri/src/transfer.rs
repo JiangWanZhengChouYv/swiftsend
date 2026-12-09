@@ -383,6 +383,13 @@ fn handle_incoming(mut stream: TcpStream) {
                     "text": text, "ts": ts, "from_id": from_id, "from_nick": from_nick,
                     "msg_id": msg_id
                 })]);
+                // 推给前端，用于未读红点
+                if let Ok(mut g) = shared().lock() {
+                    g.inbox.push(ChatMsg {
+                        id: new_id(), peer_id: gid.clone(), dir: "in".into(),
+                        text: text.clone(), ts,
+                    });
+                }
 
                 // 泛洪：转发给除来源和自己以外的所有成员
                 let my_id = shared().lock().map(|g| g.device_id.clone()).unwrap_or_default();

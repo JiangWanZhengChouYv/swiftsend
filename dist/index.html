@@ -23,8 +23,29 @@ body{
 }
 .app{display:flex;height:100vh}
 
-.side{width:290px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
-.sideHead{display:flex;align-items:center;gap:10px;padding:14px 16px 12px;border-bottom:1px solid var(--line)}
+.rail{
+  width:56px;flex:none;background:#e8e8e8;border-right:1px solid #dedede;
+  display:flex;flex-direction:column;align-items:center;padding:16px 0 12px;gap:4px;
+}
+.railAva{
+  width:34px;height:34px;border-radius:4px;background:#07c160;color:#fff;
+  display:grid;place-items:center;font-size:14px;font-weight:600;margin-bottom:10px;flex:none;
+}
+.railBtn{
+  width:36px;height:36px;border:0;border-radius:6px;background:transparent;color:#5c5c5c;
+  cursor:pointer;display:grid;place-items:center;flex:none;
+}
+.railBtn:hover{background:#dcdcdc}
+.railBtn.active{background:#d4d4d4;color:#07c160}
+.railGap{flex:1}
+.side{width:264px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.setList{flex:1;overflow-y:auto;padding:6px 0}
+.setItem{display:flex;align-items:center;gap:10px;padding:11px 16px;cursor:pointer;font-size:13.5px}
+.setItem:hover{background:#e2e2e2}
+.setItem.active{background:#d9d9d9}
+.setItem .si{width:18px;display:grid;place-items:center;color:#666}
+.domainLine{font-size:11px;color:#999;text-align:center;padding:0 0 8px}
+
 .sideHead .ava{width:34px;height:34px;border-radius:5px;background:#c9c9c9;color:#fff;display:grid;place-items:center;font-size:14px;font-weight:600;flex:none}
 .sideHead .who{flex:1;min-width:0}
 .sideHead .who .n{font-size:13.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -285,26 +306,36 @@ body{
 </head>
 <body>
 <div class="app">
+  <nav class="rail">
+    <div class="railAva" id="myAva">我</div>
+    <button class="railBtn active" id="railChats" title="消息" aria-label="消息">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+        <path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.6 9.6 0 0 1-3.3-.6L4 21l1.8-4.4A8.2 8.2 0 0 1 3.6 11.5a8.4 8.4 0 0 1 9-8.4 8.4 8.4 0 0 1 8.4 8.4z"/>
+      </svg>
+    </button>
+    <button class="railBtn" id="railContacts" title="联系人" aria-label="联系人">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <circle cx="12" cy="8" r="3.4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>
+      </svg>
+    </button>
+    <div class="railGap"></div>
+    <button class="railBtn" id="railSettings" title="设置" aria-label="设置">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
+      </svg>
+    </button>
+  </nav>
+
   <aside class="side">
-    <div class="sideHead">
-      <div class="ava" id="myAva">我</div>
-      <div class="who">
-        <div class="n" id="myNick">—</div>
-        <div class="s" id="domainLine">局域网直连</div>
-      </div>
-    </div>
     <div class="searchWrap"><input id="searchInput" type="text" placeholder="搜索"></div>
-    <div class="sideTabs">
-      <button class="tabBtn active" id="tabChats">消息</button>
-      <button class="tabBtn" id="tabContacts">联系人</button>
-      <button class="tabBtn" id="tabSettings">设置</button>
-    </div>
     <div class="convList" id="convList"></div>
     <div class="contactList" id="contactList" hidden></div>
+    <div class="setList" id="setList" hidden></div>
     <div class="sideFoot">
+      <div class="domainLine" id="domainLine">局域网直连</div>
       <button class="footBtn" id="btnDiscover">发现设备 <b id="devCount">0</b></button>
       <button class="footBtn" id="btnNewGroup">新建群聊</button>
-
     </div>
   </aside>
 
@@ -337,13 +368,7 @@ body{
       </button>
     </div>
 
-    <section id="settingsView" hidden style="display:flex;height:100%;min-height:0">
-      <nav class="setNav">
-        <button class="setNavBtn active" data-sec="general">通用</button>
-        <button class="setNavBtn" data-sec="storage">存储</button>
-        <button class="setNavBtn" data-sec="notify">通知</button>
-        <button class="setNavBtn" data-sec="about">关于</button>
-      </nav>
+    <section id="settingsView" hidden style="display:flex;flex-direction:column;height:100%;min-height:0">
       <div class="setBody" id="setBody"></div>
     </section>
 
@@ -941,8 +966,10 @@ async function refreshFeed(){
     try{ inbox=await inv('take_inbox'); }catch(e){}
     if(inbox&&inbox.length){
       for(const m of inbox){
-        if(S.activePeer&&m.peer_id===S.activePeer.id){
-          /* 当前会话，无需红点 */
+        const isActive=(S.activePeer&&m.peer_id===S.activePeer.id)
+                    ||(S.activeGroup&&m.peer_id===S.activeGroup.id);
+        if(isActive){
+          /* 正在看这个会话，不记红点也不弹提示 */
         }else{
           S.unread[m.peer_id]=(S.unread[m.peer_id]||0)+1;
           if(document.hasFocus()) showMsgPop(m.peer_id, null, m.text);
@@ -1009,7 +1036,6 @@ $('saveSettings').onclick=async()=>{
     s.save_dir=$('setDir').value.trim();
     await inv('save_settings',{s:s});
     S.nick=s.nick;
-    $('myNick').textContent=s.nick;
     $('myAva').textContent=initial(s.nick);
     $('settingsModal').hidden=true;
     toast('已保存，重启后生效');
@@ -1238,38 +1264,53 @@ $('memClose').onclick=()=>{ $('membersModal').hidden=true; };
 let currentTab='chats';
 let setSection='general';
 
+const SET_ITEMS=[
+  {sec:'general', name:'通用', icon:'⚙'},
+  {sec:'storage', name:'存储', icon:'▤'},
+  {sec:'notify',  name:'通知', icon:'◔'},
+  {sec:'about',   name:'关于', icon:'ⓘ'},
+];
+
+function renderSetList(){
+  const box=$('setList');
+  box.innerHTML=SET_ITEMS.map(it=>
+    '<div class="setItem'+(it.sec===setSection?' active':'')+'" data-sec="'+it.sec+'">'+
+    '<span class="si">'+it.icon+'</span>'+it.name+'</div>'
+  ).join('');
+  box.querySelectorAll('.setItem').forEach(el=>{
+    el.onclick=()=>{ setSection=el.dataset.sec; renderSetList(); renderSetting(setSection); };
+  });
+}
+
 function switchTab(tab){
   currentTab=tab;
-  $('tabChats').classList.toggle('active',tab==='chats');
-  $('tabContacts').classList.toggle('active',tab==='contacts');
-  $('tabSettings').classList.toggle('active',tab==='settings');
+  $('railChats').classList.toggle('active',tab==='chats');
+  $('railContacts').classList.toggle('active',tab==='contacts');
+  $('railSettings').classList.toggle('active',tab==='settings');
   $('convList').hidden=tab!=='chats';
   $('contactList').hidden=tab!=='contacts';
+  $('setList').hidden=tab!=='settings';
   $('settingsView').hidden=tab!=='settings';
+
   if(tab==='settings'){
     $('chatView').hidden=true; $('blankView').hidden=true;
-    renderSetting(setSection);
+    renderSetList(); renderSetting(setSection);
   }else if(tab==='chats'){
     if(!S.activePeer&&!S.activeGroup){ $('chatView').hidden=true; $('blankView').hidden=false; }
+  }else if(tab==='contacts'){
+    $('chatView').hidden=true; $('blankView').hidden=true;
   }
   if(tab==='contacts') renderContacts();
 }
+
+$('railChats').onclick=()=>switchTab('chats');
+$('railContacts').onclick=()=>switchTab('contacts');
+$('railSettings').onclick=()=>switchTab('settings');
+
 $('searchInput').oninput=e=>{
   S.search=e.target.value;
   if(currentTab==='contacts') renderContacts(); else renderConvs();
 };
-$('tabChats').onclick=()=>switchTab('chats');
-$('tabContacts').onclick=()=>switchTab('contacts');
-$('tabSettings').onclick=()=>switchTab('settings');
-
-document.querySelectorAll('.setNavBtn').forEach(b=>{
-  b.onclick=()=>{
-    document.querySelectorAll('.setNavBtn').forEach(x=>x.classList.remove('active'));
-    b.classList.add('active');
-    setSection=b.dataset.sec;
-    renderSetting(setSection);
-  };
-});
 
 const fmtBytes=n=>{
   if(n<1024) return n+' B';
@@ -1300,7 +1341,6 @@ async function renderSetting(sec){
         cur.save_dir=$('sgDir').value.trim();
         await inv('save_settings',{s:cur});
         S.nick=cur.nick;
-        $('myNick').textContent=cur.nick;
         $('myAva').textContent=initial(cur.nick);
         toast('已保存，端口与目录重启后生效');
       }catch(e){ toast('保存失败',true); }
@@ -1558,7 +1598,7 @@ window.addEventListener('unhandledrejection',e=>{
 });
 async function boot(){
   if(booted) return; booted=true;
-  $('myNick').textContent='初始化…';
+
 
   let b={device_id:'',nick:'',peers:[],save_dir:''};
   try{ b=await inv('bootstrap'); }catch(e){}
@@ -1567,7 +1607,6 @@ async function boot(){
     S.nick='用户'+Math.floor(Math.random()*9000+1000);
     try{ await inv('set_nick',{nick:S.nick}); }catch(e){}
   }
-  $('myNick').textContent=S.nick;
   $('myAva').textContent=initial(S.nick);
 
   let g=null;
