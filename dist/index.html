@@ -534,6 +534,13 @@ const S={
 };
 
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const AVA_COLORS=['#5b8ff9','#61ddaa','#f6bd16','#7262fd','#78d3f8','#9661bc','#f6903d','#008685','#e8684a'];
+function avaColor(name){
+  let h=0;
+  const str=String(name||'');
+  for(let i=0;i<str.length;i++) h=(h*31+str.charCodeAt(i))>>>0;
+  return AVA_COLORS[h%AVA_COLORS.length];
+}
 const initial=s=>{const t=String(s||'?').trim();return t?t[0].toUpperCase():'?';};
 const fmtSize=n=>{
   if(n<1024)return n+' B';
