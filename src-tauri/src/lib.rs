@@ -766,7 +766,7 @@ fn storage_info() -> StorageInfo {
                     name,
                     size: sz,
                     count: cnt,
-                    detail: "代收密文，收件人上线后取走".into(),
+                    detail: format!("{} 发给 {}", nick_of(&from), nick_of(&to)),
                 });
             }
         }
@@ -774,6 +774,82 @@ fn storage_info() -> StorageInfo {
 
     items.sort_by(|a, b| b.size.cmp(&a.size));
     StorageInfo { total, items }
+}
+
+#[derive(Serialize)]
+struct GraphNode {
+    id: String,
+    nick: String,
+    kind: String,   // self | peer | online
+    online: bool,
+}
+
+#[derive(Serialize)]
+struct GraphEdge {
+    from: String,
+    to: String,
+    kind: String,   // friend | domain | relay
+    count: usize,
+}
+
+/// 关系图：节点 + 边，用于展示域内的连接与消息流向。
+#[tauri::command]
+fn graph_data() -> serde_json::Value {
+    let s = settings::load();
+    let online = peers();
+    let mut nodes: Vec<GraphNode> = Vec::new();
+    let mut edges: Vec<GraphEdge> = Vec::new();
+
+    nodes.push(GraphNode {
+        id: s.device_id.clone(), nick: s.nick.clone(), kind: "self".into(), online: true,
+    });
+
+    // 好友（已配对）
+    for p in &s.peers {
+        if p.id == s.device_id { continue; }
+        let on = online.iter().any(|x| x.id == p.id);
+        nodes.push(GraphNode { id: p.id.clone(), nick: p.nick.clone(), kind: "peer".into(), online: on });
+        edges.push(GraphEdge {
+            from: s.device_id.clone(), to: p.id.clone(),
+            kind: "friend".into(), count: 0,
+        });
+    }
+
+    // 同域但未配对（只出现在发现列表里）
+    for p in &online {
+        if p.id == s.device_id || s.peers.iter().any(|x| x.id == p.id) { continue; }
+        nodes.push(GraphNode { id: p.id.clone(), nick: p.nick.clone(), kind: "online".into(), online: true });
+        edges.push(GraphEdge {
+            from: s.device_id.clone(), to: p.id.clone(),
+            kind: "domain".into(), count: 0,
+        });
+    }
+
+    // 中继持有关系：谁缓存了「谁发给谁」的消息
+    let base = settings::base_dir();
+    if let Ok(raw) = std::fs::read_to_string(base.join("relay_store.json")) {
+        if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
+            let mut agg: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
+            for it in &arr {
+                let from = it["from_id"].as_str().unwrap_or("").to_string();
+                let to = it["to"].as_str().unwrap_or("").to_string();
+                if from.is_empty() || to.is_empty() { continue; }
+                // 记录「发送者 -> 持有者」这条流转边
+                if let Some(hs) = it["holders"].as_array() {
+                    for h in hs {
+                        let hid = h.as_str().unwrap_or("");
+                        if hid.is_empty() || hid == &from || hid == to { continue; }
+                        *agg.entry((from.clone(), hid.to_string())).or_insert(0) += 1;
+                    }
+                }
+            }
+            for ((from, to), cnt) in agg {
+                edges.push(GraphEdge { from, to, kind: "relay".into(), count: cnt });
+            }
+        }
+    }
+
+    serde_json::json!({"nodes": nodes, "edges": edges})
 }
 
 /// 清理某个会话的历史（保留会话本身）。
@@ -878,6 +954,7 @@ pub fn run() {
             rename_domain,
             domains,
             storage_info,
+            graph_data,
             clear_chat_history,
             clear_relay_cache,
             full_sync,
@@ -885,6 +962,7 @@ pub fn run() {
             rename_domain,
             domains,
             storage_info,
+            graph_data,
             clear_chat_history,
             clear_relay_cache,
             notification_granted,
