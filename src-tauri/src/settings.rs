@@ -203,9 +203,25 @@ pub fn load_chat(peer_id: &str) -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
-pub fn append_chat(peer_id: &str, mut items: Vec<serde_json::Value>) -> Result<(), String> {
+pub fn append_chat(peer_id: &str, items: Vec<serde_json::Value>) -> Result<(), String> {
     let mut all = load_chat(peer_id);
-    all.append(&mut items);
+    // 按 msg_id（群消息）或 id（本地消息）去重，避免重复同步产生副本
+    for it in items {
+        let key = it["msg_id"].as_str().filter(|s| !s.is_empty())
+            .or_else(|| it["id"].as_str())
+            .unwrap_or("")
+            .to_string();
+        if !key.is_empty() {
+            let exists = all.iter().any(|m| {
+                let k = m["msg_id"].as_str().filter(|s| !s.is_empty())
+                    .or_else(|| m["id"].as_str())
+                    .unwrap_or("");
+                k == key
+            });
+            if exists { continue; }
+        }
+        all.push(it);
+    }
     // 每会话最多保留 1000 条，超出丢弃最旧的
     const MAX_HISTORY: usize = 1000;
     if all.len() > MAX_HISTORY {

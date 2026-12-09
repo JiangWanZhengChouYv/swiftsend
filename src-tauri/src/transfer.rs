@@ -459,8 +459,8 @@ fn handle_incoming(mut stream: TcpStream) {
                 let since = v["since"].as_u64().unwrap_or(0);
                 if gid.is_empty() { continue; }
                 let my_id = shared().lock().map(|g| g.device_id.clone()).unwrap_or_default();
-                let grp = match crate::groups::get(&gid) { Some(g) => g, None => continue };
-                if grp.owner_id != my_id { continue; }
+                let _grp = match crate::groups::get(&gid) { Some(g) => g, None => continue };
+                let _ = my_id;
                 // 把 since 之后的群消息逐条推回
                 let hist = settings::load_chat(&gid);
                 for m in hist.iter() {
@@ -850,15 +850,18 @@ pub fn sync_group(group_id: String) -> Result<usize, String> {
         let g = shared().lock().map_err(|e| e.to_string())?;
         (g.device_id.clone(), g.nick.clone())
     };
-    let hist = settings::load_chat(&group_id);
-    let since = hist.iter().filter_map(|m| m["ts"].as_u64()).max().unwrap_or(0);
+    // 从 0 拉全量：新成员才能补齐入群前的历史，重复由 append_chat 去重
+    let since = 0u64;
 
     let mut total = 0usize;
     for m in grp.members.iter().filter(|m| m.id != my_id) {
         if m.ip.is_empty() || m.port == 0 { continue; }
-        if let Ok(n) = pull_from(&m.ip, m.port, &group_id, &my_id, &my_nick, since) {
+        // 优先用发现到的最新地址，换网络后 IP 会变
+        let (ip, port) = fresh_addr(&m.id, &m.ip, m.port);
+        if ip.is_empty() || port == 0 { continue; }
+        // 问遍所有成员取并集，重复由 append_chat 去重
+        if let Ok(n) = pull_from(&ip, port, &group_id, &my_id, &my_nick, since) {
             total += n;
-            break;
         }
     }
     Ok(total)
