@@ -624,7 +624,16 @@ fn domains() -> Vec<DomainView> {
     let my_id = s.device_id.clone();
     let my_nick = s.nick.clone();
     let now = settings::now_ms();
-    let mut out: Vec<DomainView> = s.domain_history.iter().map(|(id, rec)| {
+    // 返回前把当前在线设备合并进当前域，避免记账时机导致人数偏少
+    let mut hist = s.domain_history.clone();
+    if !cur.is_empty() && !online.is_empty() {
+        let rec = hist.entry(cur.clone()).or_default();
+        if rec.last_seen == 0 { rec.last_seen = now; }
+        for p in &online {
+            if !rec.peers.contains(&p.id) { rec.peers.push(p.id.clone()); }
+        }
+    }
+    let mut out: Vec<DomainView> = hist.iter().map(|(id, rec)| {
         // 域成员包含自己；昵称优先取发现列表（未配对也能显示）
         let mut ps: Vec<DomainPeer> = Vec::new();
         ps.push(DomainPeer {
