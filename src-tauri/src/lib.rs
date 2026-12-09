@@ -345,6 +345,7 @@ pub fn notify_background(peer_id: &str, title: &str, body: &str) {
         return;
     }
     use tauri_plugin_notification::NotificationExt;
+    nlog(&format!("通知内容 title={:?} body={:?}", title, body));
     match app.notification().builder().title(title).body(body).show() {
         Ok(_) => nlog("已发送通知"),
         Err(e) => nlog(&format!("通知发送失败: {}", e)),

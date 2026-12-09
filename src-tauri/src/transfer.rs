@@ -392,7 +392,8 @@ fn handle_incoming(mut stream: TcpStream) {
                         let _ = forward_group_msg(&m.ip, m.port, &gid, &msg_id, &from_id, &from_nick, &text, ts, &grp.members);
                     }
                 }
-                crate::notify_background(&gid, &from_nick, &text);
+                let gname = crate::groups::get(&gid).map(|g| g.name).unwrap_or_else(|| "群聊".into());
+                crate::notify_background(&gid, &format!("{} · {}", gname, from_nick), &text);
             }
             "relay_dm" => {
                 let gid = v["group_id"].as_str().unwrap_or("").to_string();
