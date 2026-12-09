@@ -86,6 +86,33 @@ pub struct DiscoveryState {
 
 /// 启动发现服务：广播 HELLO + 监听 HERE/HELLO。
 /// 返回 (共享状态, 关闭句柄)。
+/// 枚举本机各网卡的广播地址。
+/// iOS 上 255.255.255.255 会返回 No route to host，必须用子网广播地址。
+fn local_broadcasts() -> Vec<String> {
+    let mut out: Vec<String> = vec!["127.0.0.1".to_string()];
+    unsafe {
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut ifap) == 0 {
+            let mut cur = ifap;
+            while !cur.is_null() {
+                let ifa = &*cur;
+                if !ifa.ifa_dstaddr.is_null() && !ifa.ifa_addr.is_null() {
+                    let sa = &*ifa.ifa_addr;
+                    if sa.sa_family as i32 == libc::AF_INET {
+                        let b = &*(ifa.ifa_dstaddr as *const libc::sockaddr_in);
+                        let ip = std::net::Ipv4Addr::from(u32::from_be(b.sin_addr.s_addr));
+                        let s = ip.to_string();
+                        if !out.contains(&s) { out.push(s); }
+                    }
+                }
+                cur = ifa.ifa_next;
+            }
+            libc::freeifaddrs(ifap);
+        }
+    }
+    out
+}
+
 pub fn start(
     id: String,
     nick: String,
@@ -125,16 +152,17 @@ pub fn start(
                 let bytes = serde_json::to_vec(&pkt).unwrap_or_default();
                 let mut errs = 0;
                 let mut last = String::new();
+                let bcasts = local_broadcasts();
                 for p in &targets {
-                    // 回环：同机多实例，不受本地网络权限限制
-                    let _ = sock.send_to(&bytes, ("127.0.0.1", *p));
-                    if let Err(e) = sock.send_to(&bytes, ("255.255.255.255", *p)) {
-                        errs += 1;
-                        last = format!("port {}: {}", p, e);
+                    for b in &bcasts {
+                        if let Err(e) = sock.send_to(&bytes, (b.as_str(), *p)) {
+                            errs += 1;
+                            last = format!("{}:{} -> {}", b, p, e);
+                        }
                     }
                 }
                 if errs > 0 {
-                    eprintln!("[broadcast] {}/{} 失败，最后错误 {}", errs, targets.len(), last);
+                    eprintln!("[broadcast] {}/{} 失败，最后错误 {}", errs, targets.len() * bcasts.len(), last);
                 }
                 // 定向广播地址，覆盖多网卡与跨网段
                 for b in ["192.168.0.255", "192.168.1.255", "192.168.6.255", "192.168.8.255", "192.168.9.255"] {
